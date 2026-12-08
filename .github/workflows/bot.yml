@@ -52,7 +52,18 @@ jobs:
           MAX_PRICE = 5.00
           MAX_START_PRICE = MAX_PRICE
           MAX_MCAP = 500_000_000
-          SCAN_DELAY_SEC = 40  # يفحص بعد إغلاق كل شمعة بـ 40 ثانية
+          SCAN_EVERY_SEC = 15  # يفحص الشمعة وهي تتكوّن كل 15 ثانية
+          MIN_BAR_SEC = 20     # أقل وقت من بداية الشمعة قبل الحكم عليها
+          HOT_MINUTES = 90
+          BROAD_EVERY_SEC = 60
+          HOT_VOL_X = 3.0      # المسح الواسع: حجم الدقيقة 3× المعتاد
+          HOT_MOVE = 1.5       # أو طالع 1.5% في آخر 3 دقايق
+          # ===== 🚀 بداية الانفجار (الشمعة وهي تتكوّن) =====
+          BASE_N = 30          # التجميع = آخر 30 شمعة (90 دقيقة)
+          BASE_MAX_W = 25.0    # عرض التجميع 25% أو أقل
+          MOVE_VOL_X = 3.0     # حجم الشمعة المتوقع 3× المعتاد
+          MOVE_COOLDOWN_MIN = 60
+          WATCH_DAYS = 3       # السهم يبقى في المراقبة بعد 🟡
           RUN_MINUTES = 50
           BROAD_MAX_STOCKS = 2500
           BROAD_MIN_AVG_VOL = 20_000
@@ -253,11 +264,12 @@ jobs:
                       last = i
                   out.append(i - last if last is not None else 999)
               return pd.Series(out, index=cond.index)
-          def analyze(d, closed_t):
-              d = d.dropna(subset=["Open", "High", "Low", "Close"])
-              d = d[d.index <= closed_t]
-              if len(d) < 60 or d.index[-1] != closed_t:
-                  return None
+          def to_bars(d1):
+              d1 = d1.dropna(subset=["Open", "High", "Low", "Close"])
+              d1.index = d1.index.tz_convert("UTC")
+              return d1, d1.resample(f"{BAR_MIN}min", label="left", closed="left").agg(
+                  {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+          def pine_signals(d):
               o, h, l, c = d["Open"], d["High"], d["Low"], d["Close"]
               v = d["Volume"].fillna(0)
               a = atr(d, 14)
@@ -272,13 +284,9 @@ jobs:
               hh = h.rolling(20).max().shift()
               pa = a.shift().fillna(0)
               pe20 = e20.shift().fillna(0)
-              c1 = (c > hh) & (v > va * VOL_X)
-              c2 = (rg > pa * 1.3) & ((c - l) / rg >= 0.7)
-              c3 = (c > e50) & (e20 > e50)
-              c4 = (o - pe20) <= MAX_EXT * pa
-              c5 = (r > 55) & (r < RSI_MAX)
-              sq = (sqb <= SQ_BARS) if USE_SQ else pd.Series(True, index=d.index)
-              en = (c1 & c2 & c3 & c4 & c5 & sq).fillna(False)
+              en = ((c > hh) & (v > va * VOL_X) & (rg > pa * 1.3) & ((c - l) / rg >= 0.7) & (c > e50) & (e20 > e50)
+                    & ((o - pe20) <= MAX_EXT * pa) & (r > 55) & (r < RSI_MAX)
+                    & ((sqb <= SQ_BARS) if USE_SQ else True)).fillna(False)
               uw = h - pd.concat([o, c], axis=1).max(axis=1)
               ds = (((uw >= rg / 2) & (v > va * 1.5)).astype(int) + ((c < o) & (v > va * VOL_X)).astype(int)
                     + ((r.shift() > 75) & (r < r.shift())).astype(int) + (c < e9).astype(int))
@@ -296,46 +304,154 @@ jobs:
                           p = False
                       else:
                           tr = max(tr, h.iloc[i] - a.iloc[i] * STOP_ATR)
-                  else:
-                      L = bool(en.iloc[i])
-                      if L:
-                          p, hit = True, 0
-                          ep, rk = float(c.iloc[i]), float(a.iloc[i]) * STOP_ATR
-                          tr = ep - rk
-              if not L:
-                  return None
-              if not MIN_PRICE <= ep < MAX_PRICE:
-                  return None
-              return {"price": ep, "stop": tr, "tp1": ep + rk, "tp2": ep + 2 * rk, "rsi": float(r.iloc[-1]),
-                      "volx": float(v.iloc[-1] / va.iloc[-1]), "bar": int(closed_t.timestamp())}
-          def alert_entry(sym, s, news):
+                  elif en.iloc[i]:
+                      L = True
+                      p, hit = True, 0
+                      ep, rk = float(c.iloc[i]), float(a.iloc[i]) * STOP_ATR
+                      tr = ep - rk
+              return L, float(r.iloc[-1]), float(v.iloc[-1] / va.iloc[-1]) if va.iloc[-1] > 0 else 0.0
+          def analyze(d1, now):
+              d1, d = to_bars(d1)
+              if len(d) < 60 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=2):
+                  return []
+              out = []
+              bar_start = d.index[-1].to_pydatetime()
+              elapsed = (now - bar_start).total_seconds()
+              live = elapsed < BAR_MIN * 60
+              closed = d.iloc[:-1] if live else d
+              # 🟡 إشارة المؤشر على آخر شمعة مسكّرة
+              if len(closed) >= 60 and (now - closed.index[-1].to_pydatetime()).total_seconds() <= BAR_MIN * 60 * 2:
+                  L, r_last, vx = pine_signals(closed)
+                  c_last = float(closed["Close"].iloc[-1])
+                  if L and MIN_PRICE <= c_last < MAX_PRICE:
+                      base = closed.iloc[-1 - BASE_N:-1]
+                      out.append(("watch", {"price": c_last, "lo": float(base["Low"].min()), "hi": float(base["High"].max()),
+                                            "rsi": r_last, "volx": vx, "bar": int(closed.index[-1].timestamp())}))
+              # 🚀 الشمعة الحالية وهي تتكوّن
+              if live and elapsed >= MIN_BAR_SEC:
+                  base = d.iloc[-1 - BASE_N:-1]
+                  b_hi, b_lo = float(base["High"].max()), float(base["Low"].min())
+                  lv = d.iloc[-1]
+                  o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
+                  vol = d["Volume"].iloc[:-1]
+                  ref = float(vol.iloc[-20:].mean())
+                  if ref <= 0:                     # ياهو يعطي حجم صفر في البريماركت: نقارن بآخر شموع فيها حجم
+                      nz = vol[vol > 0].iloc[-100:]
+                      ref = float(nz.mean()) if len(nz) else 0
+                  pa = float(atr(d.iloc[:-1], 14).iloc[-1])
+                  rg = max(h - l, 1e-4)
+                  pv = v * BAR_MIN * 60 / elapsed
+                  if (b_lo > 0 and (b_hi / b_lo - 1) * 100 <= BASE_MAX_W and ref > 0 and c > b_hi and c > o
+                          and pv >= ref * MOVE_VOL_X and rg > pa * 1.3 and (c - l) / rg >= 0.7 and MIN_PRICE <= c < MAX_PRICE):
+                      stop = b_lo * 0.99
+                      risk = c - stop
+                      out.append(("move", {"price": c, "open": o, "hi": b_hi, "lo": b_lo, "stop": stop,
+                                           "t1": c + risk, "t2": c + 2 * risk, "t3": c + 3 * risk,
+                                           "volx": pv / ref, "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
+              return out
+          def alert_watch(sym, s, news):
+              lines = [
+                  f"📦 التجميع: {fp(s['lo'])} — {fp(s['hi'])}",
+                  f"💰 السعر: {fp(s['price'])}",
+                  f"📊 الحجم {s['volx']:.1f}× | RSI {s['rsi']:.0f}",
+                  news_line(news),
+                  "",
+                  "👀 مو دخول — إذا بدأ الانفجار يجيك 🚀",
+              ]
+              send(f"🟡 انتبه {sym} — سيولة دخلت التجميع", "\n".join(lines), click=chart(sym), priority=4, tags=["eyes"])
+          def alert_move(sym, s, news):
               p = s["price"]
               pct = lambda x: (x / p - 1) * 100
               lines = [
-                  f"🎯 منطقة الدخول: {fp(p)}",
-                  f"🥇 TP1: {fp(s['tp1'])} ({pct(s['tp1']):+.1f}%)",
-                  f"🥈 TP2: {fp(s['tp2'])} ({pct(s['tp2']):+.1f}%)",
-                  f"🛑 Stop: {fp(s['stop'])} ({pct(s['stop']):.1f}%)",
-                  f"📊 الحجم {s['volx']:.1f}× | RSI {s['rsi']:.0f}",
+                  f"💰 الدخول: {fp(p)} (الشمعة فتحت {fp(s['open'])} — لها {s['sec']} ثانية)",
+                  f"🧱 كسر قمة التجميع {fp(s['hi'])} (التجميع {fp(s['lo'])} — {fp(s['hi'])})",
+                  f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
+                  f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
+                  f"🥉 هدف 3: {fp(s['t3'])} ({pct(s['t3']):+.1f}%)",
+                  f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) تحت التجميع",
+                  f"📊 الحجم {s['volx']:.1f}× المعتاد",
                   "",
                   news_line(news),
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
               ]
-              send(f"🟢 دخول {sym} | سعر {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["green_circle"])
-          def scan(yf, state, closed_t):
-              day = closed_t.astimezone(NY).strftime("%Y-%m-%d")
-              if state.get("day") != day:
-                  state.update(day=day, sent={})
+              send(f"🚀 دخول {sym} — بداية انفجار | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
+          import threading
+          _lock = threading.Lock()
+          def get_frame(data, sym, n):
+              if isinstance(data.columns, pd.MultiIndex):
+                  if sym not in data.columns.get_level_values(0):
+                      return None
+                  return data[sym]
+              return data if n == 1 else None
+          def check(yf, state, sym, d1, now):
+              n = 0
+              for kind, s in analyze(d1, now):
+                  with _lock:
+                      if kind == "move":
+                          if time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
+                              continue
+                          state["moves"][sym] = time.time()
+                      else:
+                          if state["sent"].get(sym) == s["bar"] or time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
+                              continue
+                          state["sent"][sym] = s["bar"]
+                          state["watch"][sym] = time.time()
+                  find_exchange(yf, sym)
+                  news = latest_news(yf, sym)
+                  (alert_move if kind == "move" else alert_watch)(sym, s, news)
+                  n += 1
+              return n
+          def broad_loop(yf, state, stop_at):
+              while time.time() < stop_at:
+                  t0 = time.time()
+                  syms = broad_list(yf)
+                  added = 0
+                  for i in range(0, len(syms), 300):
+                      chunk = syms[i:i + 300]
+                      try:
+                          data = yf.download(chunk, period="1d", interval="1m", group_by="ticker",
+                                             threads=True, progress=False, auto_adjust=False, prepost=True)
+                      except Exception as e:
+                          log(f"broad chunk failed: {e}")
+                          continue
+                      for sym in chunk:
+                          try:
+                              d = get_frame(data, sym, len(chunk))
+                              if d is None:
+                                  continue
+                              d = d.dropna(subset=["Close"])
+                              if len(d) < 25:
+                                  continue
+                              v, c = d["Volume"].fillna(0), d["Close"]
+                              vx = float(v.iloc[-3:].max()) / max(float(v.iloc[-23:-3].mean()), 1)
+                              mv = (float(c.iloc[-1]) / float(c.iloc[-4]) - 1) * 100
+                              if (vx >= HOT_VOL_X or mv >= HOT_MOVE) and MIN_PRICE <= float(c.iloc[-1]) < MAX_PRICE:
+                                  with _lock:
+                                      added += sym not in state["hot"]
+                                      state["hot"][sym] = time.time()
+                          except Exception:
+                              continue
+                  log(f"المسح الواسع: {len(syms)} سهم في {time.time() - t0:.0f}s — +{added} نشط")
+                  time.sleep(max(5, BROAD_EVERY_SEC - (time.time() - t0)))
+          def scan(yf, state):
+              now = datetime.now(timezone.utc)
+              day = now.astimezone(NY).strftime("%Y-%m-%d")
+              with _lock:
+                  if state.get("day") != day:
+                      state.update(day=day, sent={})
+                  for k, t in list(state["hot"].items()):
+                      if time.time() - t > HOT_MINUTES * 60:
+                          del state["hot"][k]
+                  for k, t in list(state["watch"].items()):
+                      if time.time() - t > WATCH_DAYS * 86400:
+                          del state["watch"][k]
+                  hot = set(state["hot"]) | set(state["watch"])
               try:
                   fast_screen(yf, state)
               except Exception as e:
                   log(f"fast screen error: {e}")
-              for k, t in list(state["hot"].items()):
-                  if time.time() - t > 6 * 3600:
-                      del state["hot"][k]
-              t0 = time.time()
-              syms = sorted(set(universe(yf)) | set(state["hot"]) | set(broad_list(yf)))
-              n = 0
+              syms = sorted(set(universe(yf)) | hot | set(state["hot"]))
+              t0, n = time.time(), 0
               for i in range(0, len(syms), 300):
                   chunk = syms[i:i + 300]
                   try:
@@ -344,66 +460,47 @@ jobs:
                   except Exception as e:
                       log(f"download failed: {e}")
                       continue
+                  now = datetime.now(timezone.utc)
                   for sym in chunk:
                       try:
-                          if isinstance(data.columns, pd.MultiIndex):
-                              if sym not in data.columns.get_level_values(0):
-                                  continue
-                              d = data[sym]
-                          else:
-                              d = data
-                          d = d.dropna(subset=["Open", "High", "Low", "Close"])
-                          d.index = d.index.tz_convert("UTC")
-                          d = d.resample(f"{BAR_MIN}min", label="left", closed="left").agg(
-                              {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
-                          s = analyze(d, closed_t)
-                          if not s or state["sent"].get(sym) == s["bar"]:
-                              continue
-                          state["sent"][sym] = s["bar"]
-                          find_exchange(yf, sym)
-                          alert_entry(sym, s, latest_news(yf, sym))
-                          n += 1
+                          d = get_frame(data, sym, len(chunk))
+                          if d is not None:
+                              n += check(yf, state, sym, d, now)
                       except Exception as e:
                           if not _cache.get("err_logged"):
                               _cache["err_logged"] = True
                               log(f"{sym}: {e}")
-                          continue
-              log(f"⏱ {time.time() - t0:.0f}s | شمعة {closed_t.astimezone(NY).strftime('%H:%M')} NY — {len(syms)} سهم — 🟢 {n}")
+              log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
           def main():
               import yfinance as yf
-              state = {"hot": {}, "sent": {}}
+              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}}
               try:
                   with open(STATE_FILE, encoding="utf-8") as f:
                       raw = json.load(f)
-                  if raw.get("version") == 8:
-                      state.update({k: raw[k] for k in ("hot", "sent", "day") if k in raw})
+                  if raw.get("version") in (8, 9):
+                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "day") if k in raw})
               except Exception:
                   pass
               def save():
                   with open(STATE_FILE, "w", encoding="utf-8") as f:
-                      json.dump(dict(state, version=8), f)
+                      json.dump(dict(state, version=9), f)
               if "--test" in sys.argv:
-                  send("✅ Explosion Scalper WL", "متصل وشغال — فريم 3 دقايق", priority=3)
+                  send("✅ Explosion Scalper WL", "متصل وشغال — 🟡 تجميع + 🚀 بداية انفجار (3 دقايق)", priority=3)
               save()
               end_at = time.time() + RUN_MINUTES * 60
-              while time.time() < end_at - 60:
-                  now = datetime.now(timezone.utc)
-                  if not session(now):
+              threading.Thread(target=broad_loop, args=(yf, state, end_at - 60), daemon=True).start()
+              while time.time() < end_at - 40:
+                  if not session(datetime.now(timezone.utc)):
                       log("السوق مقفل")
                       break
-                  step = BAR_MIN * 60
-                  nxt = (int(now.timestamp()) // step + 1) * step + SCAN_DELAY_SEC
-                  if nxt > end_at:
-                      break
-                  time.sleep(max(0, nxt - time.time()))
-                  closed_t = pd.Timestamp(nxt - SCAN_DELAY_SEC - step, unit="s", tz="UTC")
-                  if not session(closed_t.to_pydatetime()):
-                      continue
+                  t0 = time.time()
                   try:
-                      scan(yf, state, closed_t)
+                      scan(yf, state)
                   except Exception as e:
                       log(f"error: {e}")
-                  save()
+                  with _lock:
+                      save()
+                  time.sleep(max(2, SCAN_EVERY_SEC - (time.time() - t0)))
               save()
               log("run finished")
           if __name__ == "__main__":
