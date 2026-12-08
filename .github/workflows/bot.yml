@@ -88,6 +88,8 @@ jobs:
           # ===== 🪤 Spring (نهاية التجميع — وايكوف) =====
           SPRING_GREENS = 3     # 🪤 Spring: 3 شموع خضراء أو أكثر
           SPRING_MAX_REDS = 2   # يسمح بشمعة أو شمعتين حمراء بينها
+          SPRING_PRE_BARS = 40  # الساعتين اللي قبل الشموع لازم تكون بنفس المستوى (مو نزول ولا طلوع)
+          SPRING_PRE_MAX = 2.0  # كل إغلاقاتها داخل ±2% من مستوى الشموع
           SPRING_LEVEL = 1.5    # بنفس المستوى: إغلاقاتها داخل 1.5% من بعض
           SPRING_BREAK = 1.0    # (قديم)
           SPRING_BARS = 3       # ورجع داخل النطاق خلال 3 شموع
@@ -528,7 +530,12 @@ jobs:
                       cmax, cmin = float(g_bars["Close"].max()), float(g_bars["Close"].min())
                       dollars = float((g_bars["Close"] * g_bars["Volume"].fillna(0)).sum())
                       c_now = float(closed_bars["Close"].iloc[-1])
+                      pre = closed_bars.iloc[max(0, len(closed_bars) - k - SPRING_PRE_BARS):len(closed_bars) - k]
+                      lvl = float(g_bars["Close"].mean())
+                      pre_dev = (max(abs(float(pre["Close"].max()) / lvl - 1), abs(float(pre["Close"].min()) / lvl - 1)) * 100
+                                 if len(pre) >= 10 and lvl > 0 else 99)
                       if (cmin > 0 and (cmax / cmin - 1) * 100 <= SPRING_LEVEL and dollars >= SPRING_MIN_DOLLARS
+                              and pre_dev <= SPRING_PRE_MAX
                               and MIN_PRICE <= c_now < MAX_PRICE):
                           out.append(("spring", {"price": c_now, "greens": greens, "reds": reds, "g_lo": float(g_bars["Low"].min()),
                                                  "g_hi": float(g_bars["High"].max()),
