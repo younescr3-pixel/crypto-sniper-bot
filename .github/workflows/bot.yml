@@ -86,7 +86,9 @@ jobs:
           ENABLED = {"move", "spring"}   # التنبيهات الشغّالة (+ الأخبار): 🚀 انفجار بعد تجميع، 🪤 Spring
           DOWNTREND_DAYS = 10   # مو بعد نزول: نشوف آخر 10 أيام
           # ===== 🪤 Spring (نهاية التجميع — وايكوف) =====
-          SPRING_BREAK = 1.0    # كسر قاع النطاق بـ 1% على الأقل
+          SPRING_GREENS = 3     # 🪤 Spring: 3 شموع خضراء أو أكثر ورا بعض
+          SPRING_LEVEL = 1.5    # بنفس المستوى: إغلاقاتها داخل 1.5% من بعض
+          SPRING_BREAK = 1.0    # (قديم)
           SPRING_BARS = 3       # ورجع داخل النطاق خلال 3 شموع
           SPRING_VOL_X = 2.0    # بحجم 2× المعتاد
           SPRING_MIN_DOLLARS = 10_000
@@ -503,29 +505,26 @@ jobs:
                       base = closed.iloc[-1 - BASE_N:-1]
                       out.append(("watch", {"price": c_last, "lo": float(base["Low"].min()), "hi": float(base["High"].max()),
                                             "rsi": r_last, "volx": vx, "bar": int(closed.index[-1].timestamp())}))
-              # 🪤 Spring: كسر وهمي تحت قاع التجميع ثم رجوع داخله
-              if len(d) >= BASE_N + SPRING_BARS + 2:
-                  rng = d.iloc[-(BASE_N + SPRING_BARS + 2):-(SPRING_BARS + 2)]
-                  win = d.iloc[-(SPRING_BARS + 2):]
-                  r_hi, r_lo = float(rng["High"].max()), float(rng["Low"].min())
-                  r_w = (r_hi / r_lo - 1) * 100 if r_lo > 0 else 999
-                  rc = rng["Close"].values.astype(float)
-                  r_tr = np.polyfit(np.arange(len(rc)), rc, 1)[0] * (len(rc) - 1) / max(rc.mean(), 1e-9) * 100
-                  s_low = float(win["Low"].min())
-                  c_now = float(win["Close"].iloc[-1])
-                  avg_v = float(rng["Volume"].mean())
-                  wv = win["Volume"].fillna(0)
-                  mx_v = float(wv.max())
-                  if (r_lo > 0 and r_w <= BASE_MAX_W and abs(r_tr) <= max(FLAT_MAX, r_w / 3)
-                          and s_low <= r_lo * (1 - SPRING_BREAK / 100) and c_now >= r_lo * 1.002 and c_now < r_hi
-                          and float(win["Low"].iloc[-1]) > s_low * 0.999 - 1e-9 and avg_v > 0
-                          and mx_v >= avg_v * SPRING_VOL_X and float((win["Close"] * wv).sum()) >= SPRING_MIN_DOLLARS
-                          and MIN_PRICE <= c_now < MAX_PRICE):
-                      stop = s_low * 0.99
-                      risk = max(c_now - stop, c_now * 0.01)
-                      out.append(("spring", {"price": c_now, "lo": r_lo, "hi": r_hi, "s_low": s_low, "stop": stop,
-                                             "t1": r_hi, "t2": r_hi + risk, "volx": mx_v / avg_v, "mid": float(rc.mean()),
-                                             "flat": True, "bar": int(d.index[-1].timestamp())}))
+              # 🪤 Spring: شموع خضراء ورا بعض بنفس المستوى (الشموع المسكّرة)
+              closed_bars = d.iloc[:-1] if (now - d.index[-1].to_pydatetime()).total_seconds() < BAR_MIN * 60 else d
+              if len(closed_bars) >= 10:
+                  k = 0
+                  for i in range(len(closed_bars) - 1, -1, -1):
+                      r = closed_bars.iloc[i]
+                      if float(r["Close"]) > float(r["Open"]):
+                          k += 1
+                      else:
+                          break
+                  if k >= SPRING_GREENS:
+                      g_bars = closed_bars.iloc[-k:]
+                      cmax, cmin = float(g_bars["Close"].max()), float(g_bars["Close"].min())
+                      dollars = float((g_bars["Close"] * g_bars["Volume"].fillna(0)).sum())
+                      c_now = float(closed_bars["Close"].iloc[-1])
+                      if (cmin > 0 and (cmax / cmin - 1) * 100 <= SPRING_LEVEL and dollars >= SPRING_MIN_DOLLARS
+                              and MIN_PRICE <= c_now < MAX_PRICE):
+                          out.append(("spring", {"price": c_now, "greens": k, "g_lo": float(g_bars["Low"].min()),
+                                                 "dollars": dollars, "mid": c_now, "flat": True,
+                                                 "bar": int(closed_bars.index[-1].timestamp())}))
               # 🚀 الشمعة الحالية وهي تتكوّن
               if live and elapsed >= MIN_BAR_SEC:
                   base = d.iloc[-1 - BASE_N:-1]
@@ -594,11 +593,11 @@ jobs:
               pct = lambda x: (x / p - 1) * 100
               lines = [
                   base_span(s),
-                  f"🪤 كسر وهمي تحت قاع التجميع ({fp(s['lo'])}) لين {fp(s['s_low'])} — ورجع داخله بحجم {s['volx']:.1f}×",
+                  f"🟩 {s['greens']} شموع خضراء ورا بعض بنفس المستوى (~{s['dollars'] / 1000:.0f} ألف دولار)",
                   f"💰 الدخول: {fp(p)}",
-                  f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%) — قمة التجميع",
+                  f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
                   f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
-                  f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) تحت قاع الكسر",
+                  f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%)",
                   news_line(news),
                   "",
                   "👀 نهاية التجميع (Spring) — إذا كسر القمة يجيك 🚀",
@@ -732,12 +731,12 @@ jobs:
                               risk = p - s["stop"]
                               s["t1"], s["t2"], s["t3"] = p + risk, p + 2 * risk, p + 3 * risk
                           else:
-                              # الكسر الوهمي لازم يكون تحت قاع الخط العرضي كله، ويرجع فوقه
-                              if s["s_low"] > d_lo * (1 - SPRING_BREAK / 100) or p < d_lo * 1.002 or p >= d_hi:
+                              # الشموع الخضراء لازم تكون داخل الخط العرضي (ما كسر القمة للحين)
+                              if p > d_hi * (1 + BREAK_MIN / 100) or p < d_lo * 0.99:
                                   continue
-                              s["stop"] = s["s_low"] * 0.99
+                              s["stop"] = min(s["g_lo"], d_lo) * 0.99
                               risk = max(p - s["stop"], p * 0.01)
-                              s["t1"], s["t2"] = d_hi, d_hi + risk
+                              s["t1"], s["t2"] = max(d_hi, p + risk), max(d_hi, p) + risk
                       if s["days"] < LONG_BASE_DAYS and daily_drop(yf, sym, mid) > DOWNTREND_MAX:
                           continue                      # جاي من نزول (مو تجميع عرضي) — نتجاهله
                   with _lock:
