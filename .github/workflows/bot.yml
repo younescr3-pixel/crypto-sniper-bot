@@ -82,7 +82,7 @@ jobs:
           ABS_TOTAL_DOLLARS = 50_000
           ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
           ABS_COOLDOWN_MIN = 60
-          LONG_BASE_BAND = 10.0 # الإغلاق اليومي داخل ±10% من مستوى التجميع (عرضي مستقيم)
+          LONG_BASE_BAND = 10.0 # التجميع العرضي: أعلى وأقل سعر خلال الأيام داخل 10%
           ENABLED = {"move", "spring"}   # التنبيهات الشغّالة (+ الأخبار): 🚀 انفجار بعد تجميع، 🪤 Spring
           DOWNTREND_DAYS = 10   # مو بعد نزول: نشوف آخر 10 أيام
           # ===== 🪤 Spring (نهاية التجميع — وايكوف) =====
@@ -570,7 +570,10 @@ jobs:
                   if shape_ok and (vol_ok or ext_ok):
                       stop = b_lo * 0.99
                       risk = c - stop
+                      today = d1[d1.index.tz_convert(NY).date == now.astimezone(NY).date()]
+                      pre = today[today.index < d.index[-1]]
                       out.append(("move", {"price": c, "open": o, "hi": b_hi, "lo": b_lo, "stop": stop,
+                                           "pre_hi": float(pre["High"].max()) if len(pre) else 0.0, "o_live": o,
                                            "flat": sideways and width <= BASE_MAX_W, "mid": float(cl.mean()),
                                            "t1": c + risk, "t2": c + 2 * risk, "t3": c + 3 * risk,
                                            "volx": pv / ref if vol_ok else 0, "act": act, "ext": not vol_ok,
@@ -681,6 +684,19 @@ jobs:
                   else:
                       break
               return n
+          def daily_base(yf, sym):
+              """التجميع العرضي بالأيام: (عدد الأيام، قمة النطاق، قاع النطاق) — من أمس ورا"""
+              long_base_days(yf, sym, 1.0)
+              d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
+              if d is None or d.empty:
+                  return 0, 0.0, 0.0
+              hi, lo, n = 0.0, float("inf"), 0
+              for _, r in d.iloc[::-1].iterrows():
+                  h, l = max(hi, float(r["High"])), min(lo, float(r["Low"]))
+                  if l <= 0 or (h / l - 1) * 100 > LONG_BASE_BAND:
+                      break
+                  hi, lo, n = h, l, n + 1
+              return n, hi, (lo if n else 0.0)
           def daily_drop(yf, sym, mid):
               """كم % السعر تحت أعلى إغلاق في آخر 10 أيام (موجب = نزول)"""
               long_base_days(yf, sym, mid)
@@ -691,11 +707,9 @@ jobs:
               return (1 - mid / mx) * 100 if mx > 0 else 0.0
           def base_span(s):
               days = s.get("days", 0)
-              if days >= 22:
-                  return f"📦 السهم يجمّع عند هذا المستوى من {days // 21} شهر تقريباً ({days} يوم تداول)"
-              if days >= 2:
-                  return f"📦 السهم يجمّع عند هذا المستوى من {days} أيام"
-              return "📦 تجميع اليوم (آخر 90 دقيقة)"
+              w = (s["hi"] / s["lo"] - 1) * 100 if s.get("lo") else 0
+              span = f"{days // 21} شهر تقريباً ({days} يوم تداول)" if days >= 22 else f"{days} أيام"
+              return f"📦 تجميع عرضي {span} بين {fp(s['lo'])} و {fp(s['hi'])} ({w:.0f}%)"
           def check(yf, state, sym, d1, now):
               n = 0
               for kind, s in analyze(d1, now):
@@ -704,8 +718,26 @@ jobs:
                   if kind in ("move", "money", "absorb", "watch", "spring"):
                       mid = s.get("mid", s["price"])
                       s["days"] = long_base_days(yf, sym, mid)
-                      if kind in ("move", "spring") and s["days"] < LONG_BASE_DAYS:
-                          continue                      # لازم تجميع عرضي مستقيم لأيام أو أسابيع
+                      if kind in ("move", "spring"):
+                          days, d_hi, d_lo = daily_base(yf, sym)
+                          if days < LONG_BASE_DAYS:
+                              continue                  # لازم تجميع عرضي مستقيم لأيام أو أسابيع
+                          s["days"], s["hi"], s["lo"] = days, d_hi, d_lo
+                          p = s["price"]
+                          if kind == "move":
+                              # الانفجار لازم يكون فوق قمة الخط العرضي كله، وأول مرة يطلع فوقها اليوم
+                              if p < d_hi * (1 + BREAK_MIN / 100) or s.get("pre_hi", 0) > d_hi * (1 + BREAK_MIN / 100):
+                                  continue
+                              s["stop"] = d_lo * 0.99
+                              risk = p - s["stop"]
+                              s["t1"], s["t2"], s["t3"] = p + risk, p + 2 * risk, p + 3 * risk
+                          else:
+                              # الكسر الوهمي لازم يكون تحت قاع الخط العرضي كله، ويرجع فوقه
+                              if s["s_low"] > d_lo * (1 - SPRING_BREAK / 100) or p < d_lo * 1.002 or p >= d_hi:
+                                  continue
+                              s["stop"] = s["s_low"] * 0.99
+                              risk = max(p - s["stop"], p * 0.01)
+                              s["t1"], s["t2"] = d_hi, d_hi + risk
                       if s["days"] < LONG_BASE_DAYS and daily_drop(yf, sym, mid) > DOWNTREND_MAX:
                           continue                      # جاي من نزول (مو تجميع عرضي) — نتجاهله
                   with _lock:
