@@ -64,6 +64,8 @@ jobs:
           MOVE_VOL_X = 3.0     # حجم الشمعة المتوقع 3× المعتاد
           MOVE_COOLDOWN_MIN = 60
           WATCH_DAYS = 3       # السهم يبقى في المراقبة بعد 🟡
+          WATCH_MIN_DOLLARS = 5_000   # 🟡: الشمعة لازم يتداول فيها 5 آلاف دولار على الأقل
+          MOVE_MIN_DOLLARS = 25_000   # 🚀: الشمعة لازم يتداول فيها 25 ألف دولار على الأقل
           # ===== 📰 الأخبار =====
           NEWS_EVERY_SEC = 120 # يفحص أخبار أسهم المراقبة والأسهم النشطة كل دقيقتين
           NEWS_MAX_AGE_MIN = 60
@@ -378,7 +380,8 @@ jobs:
               if len(closed) >= 60 and (now - closed.index[-1].to_pydatetime()).total_seconds() <= BAR_MIN * 60 * 2:
                   L, r_last, vx = pine_signals(closed)
                   c_last = float(closed["Close"].iloc[-1])
-                  if L and MIN_PRICE <= c_last < MAX_PRICE:
+                  dollars = c_last * float(closed["Volume"].iloc[-1])
+                  if L and MIN_PRICE <= c_last < MAX_PRICE and dollars >= WATCH_MIN_DOLLARS:
                       base = closed.iloc[-1 - BASE_N:-1]
                       out.append(("watch", {"price": c_last, "lo": float(base["Low"].min()), "hi": float(base["High"].max()),
                                             "rsi": r_last, "volx": vx, "bar": int(closed.index[-1].timestamp())}))
@@ -398,7 +401,7 @@ jobs:
                   pv = v * BAR_MIN * 60 / elapsed
                   shape_ok = (b_lo > 0 and (b_hi / b_lo - 1) * 100 <= BASE_MAX_W and c > b_hi and c > o
                               and rg > pa * 1.3 and (c - l) / rg >= 0.7 and MIN_PRICE <= c < MAX_PRICE)
-                  vol_ok = ref > 0 and v > 0 and pv >= ref * MOVE_VOL_X
+                  vol_ok = ref > 0 and v > 0 and pv >= ref * MOVE_VOL_X and pv * c >= MOVE_MIN_DOLLARS
                   ext_ok = False
                   act = 0
                   if shape_ok and not vol_ok and v == 0:
