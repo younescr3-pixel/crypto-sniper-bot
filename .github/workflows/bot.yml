@@ -86,7 +86,8 @@ jobs:
           ENABLED = {"move", "spring"}   # التنبيهات الشغّالة (+ الأخبار): 🚀 انفجار بعد تجميع، 🪤 Spring
           DOWNTREND_DAYS = 10   # مو بعد نزول: نشوف آخر 10 أيام
           # ===== 🪤 Spring (نهاية التجميع — وايكوف) =====
-          SPRING_GREENS = 3     # 🪤 Spring: 3 شموع خضراء أو أكثر ورا بعض
+          SPRING_GREENS = 3     # 🪤 Spring: 3 شموع خضراء أو أكثر
+          SPRING_MAX_REDS = 2   # يسمح بشمعة أو شمعتين حمراء بينها
           SPRING_LEVEL = 1.5    # بنفس المستوى: إغلاقاتها داخل 1.5% من بعض
           SPRING_BREAK = 1.0    # (قديم)
           SPRING_BARS = 3       # ورجع داخل النطاق خلال 3 شموع
@@ -508,21 +509,28 @@ jobs:
               # 🪤 Spring: شموع خضراء ورا بعض بنفس المستوى (الشموع المسكّرة)
               closed_bars = d.iloc[:-1] if (now - d.index[-1].to_pydatetime()).total_seconds() < BAR_MIN * 60 else d
               if len(closed_bars) >= 10:
-                  k = 0
+                  k, greens, reds, cmx, cmn = 0, 0, 0, 0.0, float("inf")
                   for i in range(len(closed_bars) - 1, -1, -1):
                       r = closed_bars.iloc[i]
-                      if float(r["Close"]) > float(r["Open"]):
-                          k += 1
-                      else:
-                          break
-                  if k >= SPRING_GREENS:
+                      c_, o_ = float(r["Close"]), float(r["Open"])
+                      nmx, nmn = max(cmx, c_), min(cmn, c_)
+                      if nmn <= 0 or (nmx / nmn - 1) * 100 > SPRING_LEVEL:
+                          break                                   # طلع عن نفس المستوى
+                      if c_ < o_:
+                          if reds + 1 > SPRING_MAX_REDS:
+                              break
+                          reds += 1
+                      elif c_ > o_:
+                          greens += 1
+                      k, cmx, cmn = k + 1, nmx, nmn
+                  if greens >= SPRING_GREENS:
                       g_bars = closed_bars.iloc[-k:]
                       cmax, cmin = float(g_bars["Close"].max()), float(g_bars["Close"].min())
                       dollars = float((g_bars["Close"] * g_bars["Volume"].fillna(0)).sum())
                       c_now = float(closed_bars["Close"].iloc[-1])
                       if (cmin > 0 and (cmax / cmin - 1) * 100 <= SPRING_LEVEL and dollars >= SPRING_MIN_DOLLARS
                               and MIN_PRICE <= c_now < MAX_PRICE):
-                          out.append(("spring", {"price": c_now, "greens": k, "g_lo": float(g_bars["Low"].min()),
+                          out.append(("spring", {"price": c_now, "greens": greens, "reds": reds, "g_lo": float(g_bars["Low"].min()),
                                                  "dollars": dollars, "mid": c_now, "flat": True,
                                                  "bar": int(closed_bars.index[-1].timestamp())}))
               # 🚀 الشمعة الحالية وهي تتكوّن
@@ -593,7 +601,8 @@ jobs:
               pct = lambda x: (x / p - 1) * 100
               lines = [
                   base_span(s),
-                  f"🟩 {s['greens']} شموع خضراء ورا بعض بنفس المستوى (~{s['dollars'] / 1000:.0f} ألف دولار)",
+                  f"🟩 {s['greens']} شموع خضراء بنفس المستوى" + (f" (وبينها {s['reds']} حمراء)" if s.get("reds") else " ورا بعض")
+                  + f" — ~{s['dollars'] / 1000:.0f} ألف دولار",
                   f"💰 الدخول: {fp(p)}",
                   f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
                   f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
