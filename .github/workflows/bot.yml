@@ -531,6 +531,7 @@ jobs:
                       if (cmin > 0 and (cmax / cmin - 1) * 100 <= SPRING_LEVEL and dollars >= SPRING_MIN_DOLLARS
                               and MIN_PRICE <= c_now < MAX_PRICE):
                           out.append(("spring", {"price": c_now, "greens": greens, "reds": reds, "g_lo": float(g_bars["Low"].min()),
+                                                 "g_hi": float(g_bars["High"].max()),
                                                  "dollars": dollars, "mid": c_now, "flat": True,
                                                  "bar": int(closed_bars.index[-1].timestamp())}))
               # 🚀 الشمعة الحالية وهي تتكوّن
@@ -650,11 +651,12 @@ jobs:
               lines = [
                   f"💰 الدخول: {fp(p)} (الشمعة فتحت {fp(s['open'])} — لها {s['sec']} ثانية)",
                   base_span(s),
-                  f"🧱 كسر قمة التجميع {fp(s['hi'])} (التجميع {fp(s['lo'])} — {fp(s['hi'])})",
+                  (f"🟩 شمعة خضراء كبيرة تجاوزت مستوى الـ Spring ({fp(s['sp_hi'])}) بسيولة" if s.get("from_spring")
+                   else f"🧱 كسر قمة التجميع {fp(s['hi'])} (التجميع {fp(s['lo'])} — {fp(s['hi'])})"),
                   f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
                   f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
                   f"🥉 هدف 3: {fp(s['t3'])} ({pct(s['t3']):+.1f}%)",
-                  f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) تحت التجميع",
+                  f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) " + ("تحت شموع الـ Spring" if s.get("from_spring") else "تحت التجميع"),
                   (f"📊 الحجم {s['volx']:.1f}× المعتاد" if not s.get("ext") else
                    f"⚡ تداول نشط ({s['act']} من آخر 6 دقايق) — ⚠️ بدون تأكيد حجم (ياهو ما يعطي حجم البريماركت)"),
                   "",
@@ -733,10 +735,18 @@ jobs:
                           s["days"], s["hi"], s["lo"] = days, d_hi, d_lo
                           p = s["price"]
                           if kind == "move":
-                              # الانفجار لازم يكون فوق قمة الخط العرضي كله، وأول مرة يطلع فوقها اليوم
-                              if p < d_hi * (1 + BREAK_MIN / 100) or s.get("pre_hi", 0) > d_hi * (1 + BREAK_MIN / 100):
+                              sp = state["spring_lvl"].get(sym)
+                              from_spring = bool(sp and time.time() - sp["t"] < 24 * 3600 and p >= sp["hi"] * (1 + BREAK_MIN / 100))
+                              above_base = (p >= d_hi * (1 + BREAK_MIN / 100) and s.get("pre_hi", 0) <= d_hi * (1 + BREAK_MIN / 100))
+                              if not (from_spring or above_base):
                                   continue
-                              s["stop"] = d_lo * 0.99
+                              s["from_spring"] = bool(from_spring and not above_base)
+                              if s["from_spring"]:
+                                  s["sp_hi"] = sp["hi"]
+                              if sp:
+                                  with _lock:
+                                      state["spring_lvl"].pop(sym, None)      # مستوى الـ Spring استُخدم
+                              s["stop"] = (min(sp["lo"], p * 0.97) if s["from_spring"] else d_lo) * 0.99
                               risk = p - s["stop"]
                               s["t1"], s["t2"], s["t3"] = p + risk, p + 2 * risk, p + 3 * risk
                           else:
@@ -744,6 +754,8 @@ jobs:
                               if p > d_hi * (1 + BREAK_MIN / 100) or p < d_lo * 0.99:
                                   continue
                               s["stop"] = min(s["g_lo"], d_lo) * 0.99
+                              with _lock:
+                                  state["spring_lvl"][sym] = {"hi": s["g_hi"], "lo": s["g_lo"], "t": time.time()}
                               risk = max(p - s["stop"], p * 0.01)
                               s["t1"], s["t2"] = max(d_hi, p + risk), max(d_hi, p) + risk
                       if s["days"] < LONG_BASE_DAYS and daily_drop(yf, sym, mid) > DOWNTREND_MAX:
@@ -857,12 +869,12 @@ jobs:
               log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
           def main():
               import yfinance as yf
-              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}, "spring": {}}
+              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}, "spring": {}, "spring_lvl": {}}
               try:
                   with open(STATE_FILE, encoding="utf-8") as f:
                       raw = json.load(f)
                   if raw.get("version") in (8, 9):
-                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "day") if k in raw})
+                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day") if k in raw})
               except Exception:
                   pass
               def save():
