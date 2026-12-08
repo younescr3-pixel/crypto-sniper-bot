@@ -69,6 +69,11 @@ jobs:
           MONEY_VOL_X = 5.0           # 💵 سيولة مفاجئة: حجم الشمعة 5× المعتاد
           MONEY_MIN_DOLLARS = 25_000  # و25 ألف دولار على الأقل
           MONEY_COOLDOWN_MIN = 30
+          # ===== ⚡ سهم انفجر (معلومة، مو دخول) =====
+          BOOM_15M = 15.0             # طالع 15% خلال آخر 15 دقيقة
+          BOOM_DAY = 30.0             # أو طالع 30% عن إغلاق أمس
+          BOOM_MIN_DOLLARS = 100_000  # وتداول فيه 100 ألف دولار آخر 15 دقيقة
+          BOOM_COOLDOWN_MIN = 12 * 60   # مرة وحدة باليوم لكل سهم
           # ===== 📰 الأخبار =====
           NEWS_EVERY_SEC = 120 # يفحص أخبار أسهم المراقبة والأسهم النشطة كل دقيقتين
           NEWS_MAX_AGE_MIN = 60
@@ -375,6 +380,21 @@ jobs:
               if len(d) < 60 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=2):
                   return []
               out = []
+              # ⚡ سهم انفجر
+              c_now = float(d1["Close"].iloc[-1])
+              last15 = d1[d1.index > d1.index[-1] - pd.Timedelta(minutes=15)]
+              lo15 = float(last15["Low"].min())
+              mv15 = (c_now / lo15 - 1) * 100 if lo15 > 0 else 0
+              ny_dates = d1.index.tz_convert(NY).date
+              prev = d1[ny_dates < now.astimezone(NY).date()]
+              prev_close = float(prev["Close"].iloc[-1]) if len(prev) else 0
+              chg = (c_now / prev_close - 1) * 100 if prev_close > 0 else 0
+              dollars15 = float((last15["Close"] * last15["Volume"].fillna(0)).sum())
+              active = dollars15 >= BOOM_MIN_DOLLARS or (dollars15 == 0 and len(last15) >= 10)
+              if (mv15 >= BOOM_15M or chg >= BOOM_DAY) and active and MIN_PRICE <= c_now < MAX_PRICE:
+                  out.append(("boom", {"price": c_now, "mv15": mv15, "chg": chg, "lo15": lo15,
+                                       "hi": float(d1["High"][ny_dates == now.astimezone(NY).date()].max()),
+                                       "dollars": dollars15, "bar": 0}))
               bar_start = d.index[-1].to_pydatetime()
               elapsed = (now - bar_start).total_seconds()
               live = elapsed < BAR_MIN * 60
@@ -437,6 +457,16 @@ jobs:
                   "👀 مو دخول — إذا بدأ الانفجار يجيك 🚀",
               ]
               send(f"🟡 انتبه {sym} — سيولة دخلت التجميع", "\n".join(lines), click=chart(sym), priority=4, tags=["eyes"])
+          def alert_boom(sym, s, news):
+              lines = [
+                  f"📈 {s['mv15']:+.0f}% خلال 15 دقيقة (من {fp(s['lo15'])})" + (f" | {s['chg']:+.0f}% عن إغلاق أمس" if s['chg'] else ""),
+                  f"💰 السعر: {fp(s['price'])} | أعلى اليوم: {fp(s['hi'])}",
+                  (f"💵 تداول آخر 15 دقيقة: ~{s['dollars'] / 1000:.0f} ألف دولار" if s['dollars'] else "💵 ⚠️ بدون حجم (بريماركت)"),
+                  news_line(news),
+                  "",
+                  "⚠️ مو دخول — السهم طار. انتظر تجميع جديد (يجيك 🟡 أو 🚀)",
+              ]
+              send(f"⚡ انفجر — {sym}", "\n".join(lines), click=chart(sym), priority=3, tags=["zap"])
           def alert_money(sym, s, news):
               lines = [
                   f"💵 حجم الشمعة {s['volx']:.1f}× المعتاد (~{s['dollars'] / 1000:.0f} ألف دولار متوقع للشمعة) — شمعة خضراء",
@@ -480,6 +510,11 @@ jobs:
                           if time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
                               continue
                           state["moves"][sym] = time.time()
+                      elif kind == "boom":
+                          if time.time() - state["boom"].get(sym, 0) < BOOM_COOLDOWN_MIN * 60:
+                              continue
+                          state["boom"][sym] = time.time()
+                          state["watch"][sym] = time.time()
                       elif kind == "money":
                           if (time.time() - state["money"].get(sym, 0) < MONEY_COOLDOWN_MIN * 60
                                   or time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60):
@@ -493,7 +528,7 @@ jobs:
                           state["watch"][sym] = time.time()
                   find_exchange(yf, sym)
                   news = latest_news(yf, sym)
-                  {"move": alert_move, "money": alert_money, "watch": alert_watch}[kind](sym, s, news)
+                  {"move": alert_move, "money": alert_money, "watch": alert_watch, "boom": alert_boom}[kind](sym, s, news)
                   n += 1
               return n
           def broad_loop(yf, state, stop_at):
@@ -568,12 +603,12 @@ jobs:
               log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
           def main():
               import yfinance as yf
-              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}}
+              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}}
               try:
                   with open(STATE_FILE, encoding="utf-8") as f:
                       raw = json.load(f)
                   if raw.get("version") in (8, 9):
-                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "day") if k in raw})
+                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "day") if k in raw})
               except Exception:
                   pass
               def save():
