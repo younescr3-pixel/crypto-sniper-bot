@@ -654,10 +654,10 @@ jobs:
           def check(yf, state, sym, d1, now):
               n = 0
               for kind, s in analyze(d1, now):
-                  if kind in ("move", "money", "absorb"):
+                  if kind in ("move", "money", "absorb", "watch"):
                       mid = s.get("mid", s["price"])
                       s["days"] = long_base_days(yf, sym, mid)
-                      if kind != "absorb" and not s["flat"] and s["days"] < LONG_BASE_DAYS:
+                      if kind in ("move", "money") and not s["flat"] and s["days"] < LONG_BASE_DAYS:
                           continue                      # ما فيه تجميع: لا اليوم ولا أيام
                       if s["days"] < LONG_BASE_DAYS and daily_drop(yf, sym, mid) > DOWNTREND_MAX:
                           continue                      # جاي من نزول (مو تجميع عرضي) — نتجاهله
