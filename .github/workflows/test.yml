@@ -1,0 +1,20 @@
+name: Backtest (تجربة)
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "الأسهم"
+        default: "NTHI CRE"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q yfinance
+      - run: python tests/backtest.py ${{ github.event.inputs.symbols }}
