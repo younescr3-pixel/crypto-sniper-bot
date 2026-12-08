@@ -5,7 +5,7 @@ on:
     inputs:
       symbols:
         description: "الأسهم"
-        default: "NTHI CRE"
+        default: "VYGR 19:30 21:08"
 
 jobs:
   test:
@@ -16,7 +16,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python tests/alpaca_check.py
-        env:
-          ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
-          ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+      - run: pip install -q yfinance
+      - run: python tests/look.py ${{ github.event.inputs.symbols }}
