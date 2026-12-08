@@ -83,6 +83,8 @@ jobs:
           ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
           ABS_COOLDOWN_MIN = 60
           LONG_BASE_BAND = 12.0 # الإغلاق اليومي داخل ±12% من مستوى التجميع
+          DOWNTREND_DAYS = 10   # مو بعد نزول: نشوف آخر 10 أيام
+          DOWNTREND_MAX = 15.0  # إذا السعر أقل من أعلى إغلاق آخر 10 أيام بأكثر من 15% = اتجاه نازل
           WATCH_DAYS = 3       # السهم يبقى في المراقبة بعد 🟡
           WATCH_MIN_DOLLARS = 5_000   # 🟡: الشمعة لازم يتداول فيها 5 آلاف دولار على الأقل
           MOVE_MIN_DOLLARS = 25_000   # 🚀: الشمعة لازم يتداول فيها 25 ألف دولار على الأقل
@@ -634,6 +636,14 @@ jobs:
                   else:
                       break
               return n
+          def daily_drop(yf, sym, mid):
+              """كم % السعر تحت أعلى إغلاق في آخر 10 أيام (موجب = نزول)"""
+              long_base_days(yf, sym, mid)
+              d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
+              if d is None or d.empty or mid <= 0:
+                  return 0.0
+              mx = float(d["Close"].iloc[-DOWNTREND_DAYS:].max())
+              return (1 - mid / mx) * 100 if mx > 0 else 0.0
           def base_span(s):
               days = s.get("days", 0)
               if days >= 22:
@@ -644,10 +654,13 @@ jobs:
           def check(yf, state, sym, d1, now):
               n = 0
               for kind, s in analyze(d1, now):
-                  if kind in ("move", "money"):
-                      s["days"] = long_base_days(yf, sym, s["mid"])
-                      if not s["flat"] and s["days"] < LONG_BASE_DAYS:
+                  if kind in ("move", "money", "absorb"):
+                      mid = s.get("mid", s["price"])
+                      s["days"] = long_base_days(yf, sym, mid)
+                      if kind != "absorb" and not s["flat"] and s["days"] < LONG_BASE_DAYS:
                           continue                      # ما فيه تجميع: لا اليوم ولا أيام
+                      if s["days"] < LONG_BASE_DAYS and daily_drop(yf, sym, mid) > DOWNTREND_MAX:
+                          continue                      # جاي من نزول (مو تجميع عرضي) — نتجاهله
                   with _lock:
                       if kind == "move":
                           if time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
