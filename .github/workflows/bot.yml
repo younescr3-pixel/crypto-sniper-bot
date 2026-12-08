@@ -64,6 +64,13 @@ jobs:
           MOVE_VOL_X = 3.0     # حجم الشمعة المتوقع 3× المعتاد
           MOVE_COOLDOWN_MIN = 60
           WATCH_DAYS = 3       # السهم يبقى في المراقبة بعد 🟡
+          # ===== 📰 الأخبار =====
+          NEWS_EVERY_SEC = 120 # يفحص أخبار أسهم المراقبة والأسهم النشطة كل دقيقتين
+          NEWS_MAX_AGE_MIN = 60
+          # ===== البريماركت/بعد الإغلاق (ياهو يعطي حجم صفر) =====
+          EXT_MIN_MOVE = 2.0   # الشمعة طالعة 2% أو أكثر
+          EXT_ACT_BARS = 5     # تداول في 5 من آخر 6 دقايق على الأقل
+          EXT_ACT_X = 2.0      # والنشاط ضعف المعتاد
           RUN_MINUTES = 50
           BROAD_MAX_STOCKS = 2500
           BROAD_MIN_AVG_VOL = 20_000
@@ -232,6 +239,54 @@ jobs:
               except Exception as e:
                   log(f"news {sym} failed: {e}")
               return None
+          def news_items(yf, sym):
+              out = []
+              try:
+                  for it in yf.Ticker(sym).news or []:
+                      c = it.get("content", it)
+                      title = c.get("title") or it.get("title")
+                      ts = None
+                      if c.get("pubDate"):
+                          ts = datetime.fromisoformat(c["pubDate"].replace("Z", "+00:00")).timestamp()
+                      elif it.get("providerPublishTime"):
+                          ts = float(it["providerPublishTime"])
+                      if title and ts:
+                          out.append((title, ts))
+              except Exception as e:
+                  log(f"news {sym} failed: {e}")
+              return sorted(out, key=lambda x: -x[1])
+          def news_loop(yf, state, stop_at):
+              while time.time() < stop_at:
+                  t0 = time.time()
+                  with _lock:
+                      syms = list(dict.fromkeys(list(state["watch"]) + list(state["hot"])))[:80]
+                  sent = 0
+                  for sym in syms:
+                      for title, ts in news_items(yf, sym):
+                          age = (time.time() - ts) / 60
+                          if age > NEWS_MAX_AGE_MIN:
+                              break
+                          key = f"{sym}|{title}"
+                          with _lock:
+                              if key in state["news_seen"]:
+                                  continue
+                              state["news_seen"][key] = time.time()
+                          find_exchange(yf, sym)
+                          lines = [
+                              f"📰 {to_arabic(title)}",
+                              "",
+                              f"🕒 نزل قبل {age:.0f} دقيقة" + (" — 👀 السهم في قائمة المراقبة" if sym in state["watch"] else ""),
+                              f"⏰ {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+                          ]
+                          send(f"📰 خبر جديد — {sym}", "\n".join(lines), click=chart(sym), priority=4, tags=["newspaper"])
+                          sent += 1
+                  with _lock:
+                      for k, t in list(state["news_seen"].items()):
+                          if time.time() - t > 2 * 86400:
+                              del state["news_seen"][k]
+                  if sent:
+                      log(f"📰 {sent} خبر جديد")
+                  time.sleep(max(10, NEWS_EVERY_SEC - (time.time() - t0)))
           def news_line(news):
               if not news:
                   return "📰 بدون خبر"
@@ -341,13 +396,25 @@ jobs:
                   pa = float(atr(d.iloc[:-1], 14).iloc[-1])
                   rg = max(h - l, 1e-4)
                   pv = v * BAR_MIN * 60 / elapsed
-                  if (b_lo > 0 and (b_hi / b_lo - 1) * 100 <= BASE_MAX_W and ref > 0 and c > b_hi and c > o
-                          and pv >= ref * MOVE_VOL_X and rg > pa * 1.3 and (c - l) / rg >= 0.7 and MIN_PRICE <= c < MAX_PRICE):
+                  shape_ok = (b_lo > 0 and (b_hi / b_lo - 1) * 100 <= BASE_MAX_W and c > b_hi and c > o
+                              and rg > pa * 1.3 and (c - l) / rg >= 0.7 and MIN_PRICE <= c < MAX_PRICE)
+                  vol_ok = ref > 0 and v > 0 and pv >= ref * MOVE_VOL_X
+                  ext_ok = False
+                  act = 0
+                  if shape_ok and not vol_ok and v == 0:
+                      # بريماركت/بعد الإغلاق: ياهو ما يعطي حجم، نقيس نشاط التداول (عدد الدقايق اللي فيها صفقات)
+                      t_end = d1.index[-1]
+                      act = int((d1.index > t_end - pd.Timedelta(minutes=6)).sum())
+                      base_mins = d1[(d1.index >= base.index[0]) & (d1.index < d.index[-1])]
+                      act_base = len(base_mins) / max(len(base) * BAR_MIN / 6, 1)
+                      ext_ok = (act >= EXT_ACT_BARS and act >= act_base * EXT_ACT_X and (c / o - 1) * 100 >= EXT_MIN_MOVE)
+                  if shape_ok and (vol_ok or ext_ok):
                       stop = b_lo * 0.99
                       risk = c - stop
                       out.append(("move", {"price": c, "open": o, "hi": b_hi, "lo": b_lo, "stop": stop,
                                            "t1": c + risk, "t2": c + 2 * risk, "t3": c + 3 * risk,
-                                           "volx": pv / ref, "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
+                                           "volx": pv / ref if vol_ok else 0, "act": act, "ext": not vol_ok,
+                                           "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
               return out
           def alert_watch(sym, s, news):
               lines = [
@@ -369,7 +436,8 @@ jobs:
                   f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
                   f"🥉 هدف 3: {fp(s['t3'])} ({pct(s['t3']):+.1f}%)",
                   f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) تحت التجميع",
-                  f"📊 الحجم {s['volx']:.1f}× المعتاد",
+                  (f"📊 الحجم {s['volx']:.1f}× المعتاد" if not s.get("ext") else
+                   f"⚡ تداول نشط ({s['act']} من آخر 6 دقايق) — ⚠️ بدون تأكيد حجم (ياهو ما يعطي حجم البريماركت)"),
                   "",
                   news_line(news),
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
@@ -473,12 +541,12 @@ jobs:
               log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
           def main():
               import yfinance as yf
-              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}}
+              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}}
               try:
                   with open(STATE_FILE, encoding="utf-8") as f:
                       raw = json.load(f)
                   if raw.get("version") in (8, 9):
-                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "day") if k in raw})
+                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "day") if k in raw})
               except Exception:
                   pass
               def save():
@@ -489,6 +557,7 @@ jobs:
               save()
               end_at = time.time() + RUN_MINUTES * 60
               threading.Thread(target=broad_loop, args=(yf, state, end_at - 60), daemon=True).start()
+              threading.Thread(target=news_loop, args=(yf, state, end_at - 60), daemon=True).start()
               while time.time() < end_at - 40:
                   if not session(datetime.now(timezone.utc)):
                       log("السوق مقفل")
