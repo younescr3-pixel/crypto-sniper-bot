@@ -31,6 +31,9 @@ jobs:
           restore-keys: radar-state-
 
       - name: Run radar
+        env:
+          ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
         run: |
           cat << 'PYEOF' > scanner.py
           import json, os, sys, time
@@ -75,7 +78,7 @@ jobs:
           BOOM_MIN_DOLLARS = 100_000  # وتداول فيه 100 ألف دولار آخر 15 دقيقة
           BOOM_COOLDOWN_MIN = 12 * 60   # مرة وحدة باليوم لكل سهم
           # ===== 📰 الأخبار =====
-          NEWS_EVERY_SEC = 120 # يفحص أخبار أسهم المراقبة والأسهم النشطة كل دقيقتين
+          NEWS_EVERY_SEC = 60  # يفحص الأخبار كل دقيقة (Benzinga عبر Alpaca، واحتياط ياهو)
           NEWS_MAX_AGE_MIN = 60
           # ===== البريماركت/بعد الإغلاق (ياهو يعطي حجم صفر) =====
           EXT_MIN_MOVE = 2.0   # الشمعة طالعة 2% أو أكثر
@@ -231,7 +234,35 @@ jobs:
                       log(f"translate {fn.__name__} failed: {e}")
                   time.sleep(0.5)
               return text
+          ALPACA_KEY = os.getenv("ALPACA_KEY", "")
+          ALPACA_SECRET = os.getenv("ALPACA_SECRET", "")
+          def alpaca_news(symbols, minutes, limit=50):
+              """أخبار Benzinga من Alpaca: [(sym_list, headline, ts)]"""
+              if not ALPACA_KEY or not symbols:
+                  return None
+              try:
+                  start = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                  q = urllib.parse.urlencode({"symbols": ",".join(symbols), "start": start, "limit": limit, "sort": "desc"})
+                  req = urllib.request.Request("https://data.alpaca.markets/v1beta1/news?" + q,
+                                               headers={"APCA-API-KEY-ID": ALPACA_KEY, "APCA-API-SECRET-KEY": ALPACA_SECRET})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      d = json.loads(r.read().decode("utf-8"))
+                  out = []
+                  for n in d.get("news", []):
+                      ts = datetime.fromisoformat(n["created_at"].replace("Z", "+00:00")).timestamp()
+                      out.append((n.get("symbols") or [], n.get("headline", ""), ts))
+                  return out
+              except Exception as e:
+                  log(f"alpaca news failed: {e}")
+                  return None
           def latest_news(yf, sym):
+              items = alpaca_news([sym], 24 * 60, limit=1)
+              if items:
+                  _, title, ts = items[0]
+                  if title:
+                      return to_arabic(title), (time.time() - ts) / 60
+              return yahoo_news(yf, sym)
+          def yahoo_news(yf, sym):
               try:
                   best = None
                   for it in yf.Ticker(sym).news or []:
@@ -269,27 +300,45 @@ jobs:
               while time.time() < stop_at:
                   t0 = time.time()
                   with _lock:
-                      syms = list(dict.fromkeys(list(state["watch"]) + list(state["hot"])))[:80]
-                  sent = 0
-                  for sym in syms:
-                      for title, ts in news_items(yf, sym):
-                          age = (time.time() - ts) / 60
-                          if age > NEWS_MAX_AGE_MIN:
+                      watch = set(state["watch"])
+                      syms = list(dict.fromkeys(list(state["watch"]) + list(state["hot"])))[:200]
+                  found = []                                   # (sym, title, ts)
+                  if ALPACA_KEY:
+                      for i in range(0, len(syms), 50):
+                          items = alpaca_news(syms[i:i + 50], NEWS_MAX_AGE_MIN)
+                          if items is None:
+                              found = None
                               break
-                          key = f"{sym}|{title}"
-                          with _lock:
-                              if key in state["news_seen"]:
-                                  continue
-                              state["news_seen"][key] = time.time()
-                          find_exchange(yf, sym)
-                          lines = [
-                              f"📰 {to_arabic(title)}",
-                              "",
-                              f"🕒 نزل قبل {age:.0f} دقيقة" + (" — 👀 السهم في قائمة المراقبة" if sym in state["watch"] else ""),
-                              f"⏰ {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
-                          ]
-                          send(f"📰 خبر جديد — {sym}", "\n".join(lines), click=chart(sym), priority=4, tags=["newspaper"])
-                          sent += 1
+                          for ss, title, ts in items:
+                              for sym in ss:
+                                  if sym in syms[i:i + 50]:
+                                      found.append((sym, title, ts))
+                  if not ALPACA_KEY or found is None:          # احتياط: أخبار ياهو
+                      found = []
+                      for sym in syms[:80]:
+                          for title, ts in news_items(yf, sym):
+                              if (time.time() - ts) / 60 > NEWS_MAX_AGE_MIN:
+                                  break
+                              found.append((sym, title, ts))
+                  sent = 0
+                  for sym, title, ts in found:
+                      age = (time.time() - ts) / 60
+                      if age > NEWS_MAX_AGE_MIN or not title:
+                          continue
+                      key = f"{sym}|{title}"
+                      with _lock:
+                          if key in state["news_seen"]:
+                              continue
+                          state["news_seen"][key] = time.time()
+                      find_exchange(yf, sym)
+                      lines = [
+                          f"📰 {to_arabic(title)}",
+                          "",
+                          f"🕒 نزل قبل {age:.0f} دقيقة" + (" — 👀 السهم في قائمة المراقبة" if sym in watch else ""),
+                          f"⏰ {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+                      ]
+                      send(f"📰 خبر جديد — {sym}", "\n".join(lines), click=chart(sym), priority=4, tags=["newspaper"])
+                      sent += 1
                   with _lock:
                       for k, t in list(state["news_seen"].items()):
                           if time.time() - t > 2 * 86400:
