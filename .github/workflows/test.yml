@@ -17,4 +17,5 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -q yfinance
+      - run: python tests/inspect.py ${{ github.event.inputs.symbols }}
       - run: python tests/backtest.py ${{ github.event.inputs.symbols }}
