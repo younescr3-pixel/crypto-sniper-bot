@@ -90,6 +90,7 @@ jobs:
           SPRING_MAX_REDS = 2   # يسمح بشمعة أو شمعتين حمراء بينها
           SPRING_PRE_BARS = 40  # الساعتين اللي قبل الشموع لازم تكون بنفس المستوى (مو نزول ولا طلوع)
           SPRING_PRE_MAX = 2.0  # كل إغلاقاتها داخل ±2% من مستوى الشموع
+          BOX_MAX = 3.0; BOX_MIN_BARS = 40; BOX_SMALL = 0.6; BOX_DRY = 0.6; BOX_BREAK_X = 5.0
           SUPPORT_ZONE = 0.33   # الشموع لازم تكون في الثلث السفلي من التجميع = خط الدعم
           SPRING_LEVEL = 1.5    # بنفس المستوى: إغلاقاتها داخل 1.5% من بعض
           SPRING_BREAK = 1.0    # (قديم)
@@ -556,6 +557,26 @@ jobs:
                   sideways = abs(trend) <= max(FLAT_MAX, width / 3) and fell <= max(FALL_MAX, width)
                   lv = d.iloc[-1]
                   o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
+                  # 📦 صندوق التجميع: نرجع من الشمعة اللي قبل الحالية طالما السعر داخل 3%
+                  bx_hi, bx_lo, nbx = 0.0, float("inf"), 0
+                  for i in range(len(d) - 2, -1, -1):
+                      hh_, ll_ = max(bx_hi, float(d["High"].iloc[i])), min(bx_lo, float(d["Low"].iloc[i]))
+                      if ll_ <= 0 or (hh_ / ll_ - 1) * 100 > BOX_MAX:
+                          break
+                      bx_hi, bx_lo, nbx = hh_, ll_, nbx + 1
+                  box = {"ok": False}
+                  if nbx >= BOX_MIN_BARS:
+                      bxd = d.iloc[len(d) - 1 - nbx:len(d) - 1]
+                      prv = d.iloc[max(0, len(d) - 1 - 2 * nbx):len(d) - 1 - nbx]
+                      bv = float(bxd["Volume"].mean())
+                      pv_ = float(prv["Volume"].mean()) if len(prv) >= 5 else 0.0
+                      avg_rg = float((bxd["High"] - bxd["Low"]).mean())
+                      small = avg_rg <= (bx_hi - bx_lo) * BOX_SMALL + 1e-9
+                      dry = pv_ <= 0 or bv <= pv_ * BOX_DRY
+                      box = {"ok": small and dry, "hi": bx_hi, "lo": bx_lo, "n": nbx, "bv": bv}
+                  bb = box_break(d, now, box)
+                  if bb:
+                      out.append(("move", bb))
                   vol = d["Volume"].iloc[:-1]
                   ref = float(vol.iloc[-20:].mean())
                   if ref <= 0:                     # ياهو يعطي حجم صفر في البريماركت: نقارن بآخر شموع فيها حجم
@@ -583,7 +604,7 @@ jobs:
                       out.append(("money", {"price": c, "hi": b_hi, "lo": b_lo, "volx": pv / ref, "dollars": pv * c,
                                             "flat": sideways and width <= BASE_MAX_W, "mid": float(cl.mean()),
                                             "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
-                  if shape_ok and (vol_ok or ext_ok):
+                  if shape_ok and (vol_ok or ext_ok) and not bb:
                       stop = b_lo * 0.99
                       risk = c - stop
                       today = d1[d1.index.tz_convert(NY).date == now.astimezone(NY).date()]
@@ -595,6 +616,26 @@ jobs:
                                            "volx": pv / ref if vol_ok else 0, "act": act, "ext": not vol_ok,
                                            "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
               return out
+          def box_break(d, now, box):
+              """🚀 أول شمعة خضراء تطلع فوق صندوق التجميع بسيولة ضخمة"""
+              if not box.get("ok") or box["bv"] <= 0:
+                  return None
+              lv = d.iloc[-1]
+              o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
+              elapsed = (now - d.index[-1].to_pydatetime()).total_seconds()
+              if elapsed < MIN_BAR_SEC or elapsed >= BAR_MIN * 60:
+                  return None
+              pv = v * BAR_MIN * 60 / elapsed
+              rg = max(h - l, 1e-6)
+              if (c > box["hi"] * 1.005 and c > o and (c - l) / rg >= 0.6 and pv >= box["bv"] * BOX_BREAK_X
+                      and pv * c >= MOVE_MIN_DOLLARS and MIN_PRICE <= c < MAX_PRICE):
+                  stop = box["lo"] * 0.99
+                  risk = c - stop
+                  return {"price": c, "open": o, "hi": box["hi"], "lo": box["lo"], "stop": stop, "box_n": box["n"],
+                          "t1": c + risk, "t2": c + 2 * risk, "t3": c + 3 * risk, "volx": pv / box["bv"], "act": 0,
+                          "sec": int(elapsed), "bar": int(d.index[-1].timestamp()), "box": True, "flat": True,
+                          "mid": (box["hi"] + box["lo"]) / 2}
+              return None
           def alert_watch(sym, s, news):
               lines = [
                   f"📦 التجميع: {fp(s['lo'])} — {fp(s['hi'])}",
@@ -658,13 +699,15 @@ jobs:
               pct = lambda x: (x / p - 1) * 100
               lines = [
                   f"💰 الدخول: {fp(p)} (الشمعة فتحت {fp(s['open'])} — لها {s['sec']} ثانية)",
-                  base_span(s),
-                  (f"🟩 شمعة خضراء كبيرة تجاوزت مستوى الـ Spring ({fp(s['sp_hi'])}) بسيولة" if s.get("from_spring")
+                  (f"📦 صندوق تجميع عرضي {s['box_n'] * BAR_MIN / 60:.1f} ساعة بين {fp(s['lo'])} و {fp(s['hi'])} — شموع صغيرة وسيولة جافة"
+                   if s.get("box") else base_span(s)),
+                  (f"💥 أول شمعة خضراء تخترق الصندوق بسيولة ضخمة {s['volx']:.0f}× حجم التجميع" if s.get("box") else
+                   f"🟩 شمعة خضراء كبيرة تجاوزت مستوى الـ Spring ({fp(s['sp_hi'])}) بسيولة" if s.get("from_spring")
                    else f"🧱 كسر قمة التجميع {fp(s['hi'])} (التجميع {fp(s['lo'])} — {fp(s['hi'])})"),
                   f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
                   f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
                   f"🥉 هدف 3: {fp(s['t3'])} ({pct(s['t3']):+.1f}%)",
-                  f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) " + ("تحت شموع الـ Spring" if s.get("from_spring") else "تحت التجميع"),
+                  f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) " + ("تحت شموع الـ Spring" if s.get("from_spring") else "تحت الصندوق" if s.get("box") else "تحت التجميع"),
                   (f"📊 الحجم {s['volx']:.1f}× المعتاد" if not s.get("ext") else
                    f"⚡ تداول نشط ({s['act']} من آخر 6 دقايق) — ⚠️ بدون تأكيد حجم (ياهو ما يعطي حجم البريماركت)"),
                   "",
@@ -736,7 +779,9 @@ jobs:
                   if kind in ("move", "money", "absorb", "watch", "spring"):
                       mid = s.get("mid", s["price"])
                       s["days"] = long_base_days(yf, sym, mid)
-                      if kind in ("move", "spring"):
+                      if kind == "move" and s.get("box"):
+                          pass                          # 📦 اختراق صندوق التجميع — مقبول بدون شرط الأيام
+                      elif kind in ("move", "spring"):
                           days, d_hi, d_lo = daily_base(yf, sym)
                           if days < LONG_BASE_DAYS:
                               continue                  # لازم تجميع عرضي مستقيم لأيام أو أسابيع
