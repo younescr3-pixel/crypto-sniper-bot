@@ -16,5 +16,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -q yfinance
-      - run: python tests/look.py ${{ github.event.inputs.symbols }}
+      - run: pip install -q yfinance pyyaml
+      - run: python tests/downcheck.py ${{ github.event.inputs.symbols }}
