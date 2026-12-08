@@ -41,6 +41,7 @@ jobs:
           from datetime import datetime, timedelta, timezone
           from zoneinfo import ZoneInfo
           import pandas as pd
+          import numpy as np
           NTFY_TOPIC = os.getenv("NTFY_TOPIC", "YOUNES17")
           # ===== Explosion Scalper WL — نفس إعدادات المؤشر =====
           VOL_X = 2.0          # Vol x
@@ -66,6 +67,10 @@ jobs:
           BASE_MAX_W = 25.0    # عرض التجميع 25% أو أقل
           MOVE_VOL_X = 3.0     # حجم الشمعة المتوقع 3× المعتاد
           MOVE_COOLDOWN_MIN = 60
+          MOVE_MIN_UP = 2.0     # 🚀 الشمعة طالعة 2% على الأقل من افتتاحها
+          BREAK_MIN = 1.0       # 🚀 والسعر فوق قمة التجميع بـ 1% على الأقل
+          FLAT_MAX = 1.0        # التجميع عرضي: الاتجاه داخله أقل من 1% (أو ثلث عرضه)
+          FALL_MAX = 3.0        # مو بعد نزول: السعر قبل التجميع ما كان أعلى منه بأكثر من 3%
           WATCH_DAYS = 3       # السهم يبقى في المراقبة بعد 🟡
           WATCH_MIN_DOLLARS = 5_000   # 🟡: الشمعة لازم يتداول فيها 5 آلاف دولار على الأقل
           MOVE_MIN_DOLLARS = 25_000   # 🚀: الشمعة لازم يتداول فيها 25 ألف دولار على الأقل
@@ -461,6 +466,14 @@ jobs:
               if live and elapsed >= MIN_BAR_SEC:
                   base = d.iloc[-1 - BASE_N:-1]
                   b_hi, b_lo = float(base["High"].max()), float(base["Low"].min())
+                  width = (b_hi / b_lo - 1) * 100 if b_lo > 0 else 999
+                  cl = base["Close"].values.astype(float)
+                  x = np.arange(len(cl))
+                  slope = np.polyfit(x, cl, 1)[0] if len(cl) > 2 else 0.0
+                  trend = slope * (len(cl) - 1) / max(cl.mean(), 1e-9) * 100          # الاتجاه داخل التجميع %
+                  before = d.iloc[max(0, len(d) - 1 - 2 * BASE_N):-1 - BASE_N]
+                  fell = ((float(before["Close"].mean()) / float(cl.mean()) - 1) * 100) if len(before) >= 5 else 0.0
+                  sideways = abs(trend) <= max(FLAT_MAX, width / 3) and fell <= max(FALL_MAX, width)
                   lv = d.iloc[-1]
                   o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
                   vol = d["Volume"].iloc[:-1]
@@ -471,8 +484,9 @@ jobs:
                   pa = float(atr(d.iloc[:-1], 14).iloc[-1])
                   rg = max(h - l, 1e-4)
                   pv = v * BAR_MIN * 60 / elapsed
-                  shape_ok = (b_lo > 0 and (b_hi / b_lo - 1) * 100 <= BASE_MAX_W and c > b_hi and c > o
-                              and rg > pa * 1.3 and (c - l) / rg >= 0.7 and MIN_PRICE <= c < MAX_PRICE)
+                  shape_ok = (b_lo > 0 and width <= BASE_MAX_W and sideways and c >= b_hi * (1 + BREAK_MIN / 100)
+                              and (c / o - 1) * 100 >= MOVE_MIN_UP and rg > pa * 1.3 and (c - l) / rg >= 0.7
+                              and MIN_PRICE <= c < MAX_PRICE)
                   vol_ok = ref > 0 and v > 0 and pv >= ref * MOVE_VOL_X and pv * c >= MOVE_MIN_DOLLARS
                   ext_ok = False
                   act = 0
@@ -483,7 +497,7 @@ jobs:
                       base_mins = d1[(d1.index >= base.index[0]) & (d1.index < d.index[-1])]
                       act_base = len(base_mins) / max(len(base) * BAR_MIN / 6, 1)
                       ext_ok = (act >= EXT_ACT_BARS and act >= act_base * EXT_ACT_X and (c / o - 1) * 100 >= EXT_MIN_MOVE)
-                  money_ok = (b_lo > 0 and (b_hi / b_lo - 1) * 100 <= BASE_MAX_W and c > o and c <= b_hi and ref > 0
+                  money_ok = (b_lo > 0 and width <= BASE_MAX_W and sideways and c > o and c <= b_hi and ref > 0
                               and v > 0 and pv >= ref * MONEY_VOL_X and pv * c >= MONEY_MIN_DOLLARS and MIN_PRICE <= c < MAX_PRICE)
                   if money_ok:
                       out.append(("money", {"price": c, "hi": b_hi, "lo": b_lo, "volx": pv / ref, "dollars": pv * c,
