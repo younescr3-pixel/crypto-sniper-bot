@@ -66,6 +66,9 @@ jobs:
           WATCH_DAYS = 3       # السهم يبقى في المراقبة بعد 🟡
           WATCH_MIN_DOLLARS = 5_000   # 🟡: الشمعة لازم يتداول فيها 5 آلاف دولار على الأقل
           MOVE_MIN_DOLLARS = 25_000   # 🚀: الشمعة لازم يتداول فيها 25 ألف دولار على الأقل
+          MONEY_VOL_X = 5.0           # 💵 سيولة مفاجئة: حجم الشمعة 5× المعتاد
+          MONEY_MIN_DOLLARS = 25_000  # و25 ألف دولار على الأقل
+          MONEY_COOLDOWN_MIN = 30
           # ===== 📰 الأخبار =====
           NEWS_EVERY_SEC = 120 # يفحص أخبار أسهم المراقبة والأسهم النشطة كل دقيقتين
           NEWS_MAX_AGE_MIN = 60
@@ -411,6 +414,11 @@ jobs:
                       base_mins = d1[(d1.index >= base.index[0]) & (d1.index < d.index[-1])]
                       act_base = len(base_mins) / max(len(base) * BAR_MIN / 6, 1)
                       ext_ok = (act >= EXT_ACT_BARS and act >= act_base * EXT_ACT_X and (c / o - 1) * 100 >= EXT_MIN_MOVE)
+                  money_ok = (b_lo > 0 and (b_hi / b_lo - 1) * 100 <= BASE_MAX_W and c > o and c <= b_hi and ref > 0
+                              and v > 0 and pv >= ref * MONEY_VOL_X and pv * c >= MONEY_MIN_DOLLARS and MIN_PRICE <= c < MAX_PRICE)
+                  if money_ok:
+                      out.append(("money", {"price": c, "hi": b_hi, "lo": b_lo, "volx": pv / ref, "dollars": pv * c,
+                                            "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
                   if shape_ok and (vol_ok or ext_ok):
                       stop = b_lo * 0.99
                       risk = c - stop
@@ -429,6 +437,16 @@ jobs:
                   "👀 مو دخول — إذا بدأ الانفجار يجيك 🚀",
               ]
               send(f"🟡 انتبه {sym} — سيولة دخلت التجميع", "\n".join(lines), click=chart(sym), priority=4, tags=["eyes"])
+          def alert_money(sym, s, news):
+              lines = [
+                  f"💵 حجم الشمعة {s['volx']:.1f}× المعتاد (~{s['dollars'] / 1000:.0f} ألف دولار متوقع للشمعة) — شمعة خضراء",
+                  f"📦 التجميع: {fp(s['lo'])} — {fp(s['hi'])}",
+                  f"💰 السعر: {fp(s['price'])} (ما كسر قمة التجميع للحين)",
+                  news_line(news),
+                  "",
+                  "👀 مضارب يجمّع؟ إذا كسر القمة يجيك 🚀",
+              ]
+              send(f"💵 سيولة مفاجئة — {sym}", "\n".join(lines), click=chart(sym), priority=4, tags=["moneybag"])
           def alert_move(sym, s, news):
               p = s["price"]
               pct = lambda x: (x / p - 1) * 100
@@ -462,6 +480,12 @@ jobs:
                           if time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
                               continue
                           state["moves"][sym] = time.time()
+                      elif kind == "money":
+                          if (time.time() - state["money"].get(sym, 0) < MONEY_COOLDOWN_MIN * 60
+                                  or time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60):
+                              continue
+                          state["money"][sym] = time.time()
+                          state["watch"][sym] = time.time()
                       else:
                           if state["sent"].get(sym) == s["bar"] or time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
                               continue
@@ -469,7 +493,7 @@ jobs:
                           state["watch"][sym] = time.time()
                   find_exchange(yf, sym)
                   news = latest_news(yf, sym)
-                  (alert_move if kind == "move" else alert_watch)(sym, s, news)
+                  {"move": alert_move, "money": alert_money, "watch": alert_watch}[kind](sym, s, news)
                   n += 1
               return n
           def broad_loop(yf, state, stop_at):
@@ -544,12 +568,12 @@ jobs:
               log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
           def main():
               import yfinance as yf
-              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}}
+              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}}
               try:
                   with open(STATE_FILE, encoding="utf-8") as f:
                       raw = json.load(f)
                   if raw.get("version") in (8, 9):
-                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "day") if k in raw})
+                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "day") if k in raw})
               except Exception:
                   pass
               def save():
