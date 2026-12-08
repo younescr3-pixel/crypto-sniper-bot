@@ -71,6 +71,8 @@ jobs:
           BREAK_MIN = 1.0       # 🚀 والسعر فوق قمة التجميع بـ 1% على الأقل
           FLAT_MAX = 1.0        # التجميع عرضي: الاتجاه داخله أقل من 1% (أو ثلث عرضه)
           FALL_MAX = 3.0        # مو بعد نزول: السعر قبل التجميع ما كان أعلى منه بأكثر من 3%
+          LONG_BASE_DAYS = 5    # تجميع طويل: السهم قاعد عند نفس المستوى 5 أيام أو أكثر
+          LONG_BASE_BAND = 12.0 # الإغلاق اليومي داخل ±12% من مستوى التجميع
           WATCH_DAYS = 3       # السهم يبقى في المراقبة بعد 🟡
           WATCH_MIN_DOLLARS = 5_000   # 🟡: الشمعة لازم يتداول فيها 5 آلاف دولار على الأقل
           MOVE_MIN_DOLLARS = 25_000   # 🚀: الشمعة لازم يتداول فيها 25 ألف دولار على الأقل
@@ -484,7 +486,7 @@ jobs:
                   pa = float(atr(d.iloc[:-1], 14).iloc[-1])
                   rg = max(h - l, 1e-4)
                   pv = v * BAR_MIN * 60 / elapsed
-                  shape_ok = (b_lo > 0 and width <= BASE_MAX_W and sideways and c >= b_hi * (1 + BREAK_MIN / 100)
+                  shape_ok = (b_lo > 0 and c >= b_hi * (1 + BREAK_MIN / 100)
                               and (c / o - 1) * 100 >= MOVE_MIN_UP and rg > pa * 1.3 and (c - l) / rg >= 0.7
                               and MIN_PRICE <= c < MAX_PRICE)
                   vol_ok = ref > 0 and v > 0 and pv >= ref * MOVE_VOL_X and pv * c >= MOVE_MIN_DOLLARS
@@ -497,15 +499,17 @@ jobs:
                       base_mins = d1[(d1.index >= base.index[0]) & (d1.index < d.index[-1])]
                       act_base = len(base_mins) / max(len(base) * BAR_MIN / 6, 1)
                       ext_ok = (act >= EXT_ACT_BARS and act >= act_base * EXT_ACT_X and (c / o - 1) * 100 >= EXT_MIN_MOVE)
-                  money_ok = (b_lo > 0 and width <= BASE_MAX_W and sideways and c > o and c <= b_hi and ref > 0
+                  money_ok = (b_lo > 0 and c > o and c <= b_hi and ref > 0
                               and v > 0 and pv >= ref * MONEY_VOL_X and pv * c >= MONEY_MIN_DOLLARS and MIN_PRICE <= c < MAX_PRICE)
                   if money_ok:
                       out.append(("money", {"price": c, "hi": b_hi, "lo": b_lo, "volx": pv / ref, "dollars": pv * c,
+                                            "flat": sideways and width <= BASE_MAX_W, "mid": float(cl.mean()),
                                             "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
                   if shape_ok and (vol_ok or ext_ok):
                       stop = b_lo * 0.99
                       risk = c - stop
                       out.append(("move", {"price": c, "open": o, "hi": b_hi, "lo": b_lo, "stop": stop,
+                                           "flat": sideways and width <= BASE_MAX_W, "mid": float(cl.mean()),
                                            "t1": c + risk, "t2": c + 2 * risk, "t3": c + 3 * risk,
                                            "volx": pv / ref if vol_ok else 0, "act": act, "ext": not vol_ok,
                                            "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
@@ -533,6 +537,7 @@ jobs:
           def alert_money(sym, s, news):
               lines = [
                   f"💵 حجم الشمعة {s['volx']:.1f}× المعتاد (~{s['dollars'] / 1000:.0f} ألف دولار متوقع للشمعة) — شمعة خضراء",
+                  base_span(s),
                   f"📦 التجميع: {fp(s['lo'])} — {fp(s['hi'])}",
                   f"💰 السعر: {fp(s['price'])} (ما كسر قمة التجميع للحين)",
                   news_line(news),
@@ -545,6 +550,7 @@ jobs:
               pct = lambda x: (x / p - 1) * 100
               lines = [
                   f"💰 الدخول: {fp(p)} (الشمعة فتحت {fp(s['open'])} — لها {s['sec']} ثانية)",
+                  base_span(s),
                   f"🧱 كسر قمة التجميع {fp(s['hi'])} (التجميع {fp(s['lo'])} — {fp(s['hi'])})",
                   f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
                   f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
@@ -565,9 +571,42 @@ jobs:
                       return None
                   return data[sym]
               return data if n == 1 else None
+          def long_base_days(yf, sym, mid):
+              """كم يوم السهم قاعد يجمّع عند هذا المستوى (من الشارت اليومي، لين 6 شهور)"""
+              key = f"daily_{sym}_{datetime.now(NY).date()}"
+              if key not in _cache:
+                  try:
+                      d = yf.Ticker(sym).history(period="6mo", interval="1d", auto_adjust=False)
+                      d.index = d.index.tz_convert(NY) if d.index.tz is not None else d.index
+                      _cache[key] = d[[x.date() < datetime.now(NY).date() for x in d.index]]
+                  except Exception as e:
+                      log(f"daily {sym} failed: {e}")
+                      _cache[key] = None
+              d = _cache[key]
+              if d is None or d.empty or mid <= 0:
+                  return 0
+              n = 0
+              for _, r in d.iloc[::-1].iterrows():
+                  if (abs(float(r["Close"]) / mid - 1) * 100 <= LONG_BASE_BAND and float(r["High"]) <= mid * (1 + 2 * LONG_BASE_BAND / 100)
+                          and float(r["Low"]) >= mid * (1 - 2 * LONG_BASE_BAND / 100)):
+                      n += 1
+                  else:
+                      break
+              return n
+          def base_span(s):
+              days = s.get("days", 0)
+              if days >= 22:
+                  return f"📦 السهم يجمّع عند هذا المستوى من {days // 21} شهر تقريباً ({days} يوم تداول)"
+              if days >= 2:
+                  return f"📦 السهم يجمّع عند هذا المستوى من {days} أيام"
+              return "📦 تجميع اليوم (آخر 90 دقيقة)"
           def check(yf, state, sym, d1, now):
               n = 0
               for kind, s in analyze(d1, now):
+                  if kind in ("move", "money"):
+                      s["days"] = long_base_days(yf, sym, s["mid"])
+                      if not s["flat"] and s["days"] < LONG_BASE_DAYS:
+                          continue                      # ما فيه تجميع: لا اليوم ولا أيام
                   with _lock:
                       if kind == "move":
                           if time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
