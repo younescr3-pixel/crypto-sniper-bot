@@ -72,6 +72,16 @@ jobs:
           FLAT_MAX = 1.0        # التجميع عرضي: الاتجاه داخله أقل من 1% (أو ثلث عرضه)
           FALL_MAX = 3.0        # مو بعد نزول: السعر قبل التجميع ما كان أعلى منه بأكثر من 3%
           LONG_BASE_DAYS = 5    # تجميع طويل: السهم قاعد عند نفس المستوى 5 أيام أو أكثر
+          # ===== 🧲 تجميع مضارب: سيولة تدخل والسعر ثابت =====
+          ABS_WINDOW_MIN = 90   # آخر 90 دقيقة
+          ABS_MAX_RANGE = 2.5   # السعر محصور داخل 2.5%
+          ABS_BURST_X = 8.0     # دفعة = دقيقة حجمها 8× المعتاد (الوسيط)
+          ABS_BURST_DOLLARS = 10_000
+          ABS_BAR_RANGE = 0.7   # والدقيقة نفسها ما تحركت أكثر من 0.7%
+          ABS_MIN_BURSTS = 3    # 3 دفعات أو أكثر
+          ABS_TOTAL_DOLLARS = 50_000
+          ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
+          ABS_COOLDOWN_MIN = 60
           LONG_BASE_BAND = 12.0 # الإغلاق اليومي داخل ±12% من مستوى التجميع
           WATCH_DAYS = 3       # السهم يبقى في المراقبة بعد 🟡
           WATCH_MIN_DOLLARS = 5_000   # 🟡: الشمعة لازم يتداول فيها 5 آلاف دولار على الأقل
@@ -436,6 +446,26 @@ jobs:
               if len(d) < 60 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=2):
                   return []
               out = []
+              # 🧲 تجميع مضارب
+              win = d1[d1.index > d1.index[-1] - pd.Timedelta(minutes=ABS_WINDOW_MIN)]
+              if len(win) >= 20:
+                  w_hi, w_lo = float(win["High"].max()), float(win["Low"].min())
+                  vol = win["Volume"].fillna(0)
+                  med = float(vol[vol > 0].median()) if (vol > 0).any() else 0
+                  if w_lo > 0 and med > 0 and (w_hi / w_lo - 1) * 100 <= ABS_MAX_RANGE:
+                      bar_rg = (win["High"] / win["Low"] - 1) * 100
+                      dol = win["Close"] * vol
+                      burst = (vol >= med * ABS_BURST_X) & (dol >= ABS_BURST_DOLLARS) & (bar_rg <= ABS_BAR_RANGE)
+                      nb = int(burst.sum())
+                      if nb >= ABS_MIN_BURSTS:
+                          last_b = win.index[burst.values][-1]
+                          tot = float(dol[burst].sum())
+                          c_now = float(win["Close"].iloc[-1])
+                          if (tot >= ABS_TOTAL_DOLLARS and (d1.index[-1] - last_b).total_seconds() <= ABS_LAST_MIN * 60
+                                  and MIN_PRICE <= c_now < MAX_PRICE):
+                              out.append(("absorb", {"price": c_now, "lo": w_lo, "hi": w_hi, "n": nb, "dollars": tot,
+                                                     "ago": int((d1.index[-1] - last_b).total_seconds() / 60),
+                                                     "mx": float((vol[burst] / med).max()), "bar": 0}))
               # ⚡ سهم انفجر
               c_now = float(d1["Close"].iloc[-1])
               last15 = d1[d1.index > d1.index[-1] - pd.Timedelta(minutes=15)]
@@ -524,6 +554,17 @@ jobs:
                   "👀 مو دخول — إذا بدأ الانفجار يجيك 🚀",
               ]
               send(f"🟡 انتبه {sym} — سيولة دخلت التجميع", "\n".join(lines), click=chart(sym), priority=4, tags=["eyes"])
+          def alert_absorb(sym, s, news):
+              lines = [
+                  f"🧲 السعر ثابت بين {fp(s['lo'])} و {fp(s['hi'])} — وسيولة تدخل بدون ما يتحرك",
+                  f"💵 {s['n']} دفعات شراء كبيرة آخر 90 دقيقة (~{s['dollars'] / 1000:.0f} ألف دولار، أكبرها {s['mx']:.0f}× المعتاد)",
+                  f"🕒 آخر دفعة قبل {s['ago']} دقيقة",
+                  f"💰 السعر: {fp(s['price'])}",
+                  news_line(news),
+                  "",
+                  "👀 مضارب يجمّع — السهم جاهز ينفجر. إذا انطلق يجيك 🚀",
+              ]
+              send(f"🧲 تجميع مضارب — {sym}", "\n".join(lines), click=chart(sym), priority=4, tags=["magnet"])
           def alert_boom(sym, s, news):
               lines = [
                   f"📈 {s['mv15']:+.0f}% خلال 15 دقيقة (من {fp(s['lo15'])})" + (f" | {s['chg']:+.0f}% عن إغلاق أمس" if s['chg'] else ""),
@@ -612,6 +653,11 @@ jobs:
                           if time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
                               continue
                           state["moves"][sym] = time.time()
+                      elif kind == "absorb":
+                          if time.time() - state["absorb"].get(sym, 0) < ABS_COOLDOWN_MIN * 60:
+                              continue
+                          state["absorb"][sym] = time.time()
+                          state["watch"][sym] = time.time()
                       elif kind == "boom":
                           if time.time() - state["boom"].get(sym, 0) < BOOM_COOLDOWN_MIN * 60:
                               continue
@@ -630,7 +676,8 @@ jobs:
                           state["watch"][sym] = time.time()
                   find_exchange(yf, sym)
                   news = latest_news(yf, sym)
-                  {"move": alert_move, "money": alert_money, "watch": alert_watch, "boom": alert_boom}[kind](sym, s, news)
+                  {"move": alert_move, "money": alert_money, "watch": alert_watch, "boom": alert_boom,
+                   "absorb": alert_absorb}[kind](sym, s, news)
                   n += 1
               return n
           def broad_loop(yf, state, stop_at):
@@ -705,12 +752,12 @@ jobs:
               log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
           def main():
               import yfinance as yf
-              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}}
+              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}}
               try:
                   with open(STATE_FILE, encoding="utf-8") as f:
                       raw = json.load(f)
                   if raw.get("version") in (8, 9):
-                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "day") if k in raw})
+                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "day") if k in raw})
               except Exception:
                   pass
               def save():
