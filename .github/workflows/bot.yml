@@ -176,24 +176,33 @@ jobs:
               key = f"tr_{text}"
               if key in _cache:
                   return _cache[key]
-              out = None
-              try:
-                  url = ("https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ar&dt=t&q="
-                         + urllib.parse.quote(text))
-                  with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}),
-                                              timeout=8) as r:
-                      data = json.loads(r.read().decode("utf-8"))
-                  out = "".join(part[0] for part in data[0] if part and part[0])
-              except Exception:
+              def get(url):
+                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                  with urllib.request.urlopen(req, timeout=8) as r:
+                      return json.loads(r.read().decode("utf-8"))
+              def gtx():
+                  d = get("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q="
+                          + urllib.parse.quote(text))
+                  return "".join(p[0] for p in d[0] if p and p[0])
+              def chrome():
+                  d = get("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=ar&q="
+                          + urllib.parse.quote(text))
+                  while isinstance(d, list):
+                      d = d[0]
+                  return d
+              def mymemory():
+                  return get("https://api.mymemory.translated.net/get?langpair=en|ar&q="
+                             + urllib.parse.quote(text[:450]))["responseData"]["translatedText"]
+              for fn in (gtx, chrome, gtx, mymemory):
                   try:
-                      url = ("https://api.mymemory.translated.net/get?langpair=en|ar&q=" + urllib.parse.quote(text[:450]))
-                      with urllib.request.urlopen(url, timeout=8) as r:
-                          out = json.loads(r.read().decode("utf-8"))["responseData"]["translatedText"]
+                      out = (fn() or "").strip()
+                      if any("\u0600" <= ch <= "\u06ff" for ch in out):
+                          _cache[key] = out
+                          return out
                   except Exception as e:
-                      log(f"translate failed: {e}")
-              out = out.strip() if out else text
-              _cache[key] = out
-              return out
+                      log(f"translate {fn.__name__} failed: {e}")
+                  time.sleep(0.5)
+              return text
           def latest_news(yf, sym):
               try:
                   best = None
