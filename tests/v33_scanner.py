@@ -46,6 +46,17 @@ ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
 ABS_COOLDOWN_MIN = 60
 LONG_BASE_BAND = 10.0 # التجميع العرضي: أعلى وأقل سعر خلال الأيام داخل 10%
 # ===== 🚀 MOMENTUM HUNTER PRO (15m) — نفس كود البايثون اللي أرسلته =====
+# ===== صائد الانفجار من تحت < $5 (مخفف - 15m) — يشتغل مع الاختراق المبكر =====
+B_TF = 15
+B_MAX_PRICE = 5.00
+B_MIN_VOL_AVG = 35_000
+B_RVOL_BEFORE = 0.85
+B_RVOL_BURST = 1.45
+B_RANGE_LEN = 14
+B_MAX_RANGE = 10.0
+B_NEAR_BOT = 2.5
+B_MAX_RSI = 52.0
+B_ATR_LEN, B_SL_MULT = 14, 1.2
 EARLY_MODE = True         # 🚀 MOMENTUM HUNTER PRO - EARLY EXPLOSION (1m مراقبة + 15m استراتيجية)
 E_MIN_RVOL = 1.8
 E_BB_PERIOD, E_BB_STD = 20, 2
@@ -1184,9 +1195,85 @@ def check_early(yf, state, sym, d1, now):
     es["positions"][sym] = {"entry": entry, "stop": stop, "target1": t1, "target2": t2, "target3": t3,
                             "created": candle_time, "reached": []}
     return n + 1
+def pine_bottom(d1):
+    """ترجمة حرفية لكود Pine «صائد الانفجار من تحت < $5 (مخفف - 15m)»"""
+    d = d1.resample(f"{B_TF}min", label="left", closed="left").agg(
+        {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna(subset=["Close"])
+    if len(d) < 22:
+        return None
+    o, h, l, c, v = d["Open"], d["High"], d["Low"], d["Close"], d["Volume"].fillna(0)
+    price_ok = c <= B_MAX_PRICE
+    vol_sma = v.rolling(20).mean()
+    liq_ok = vol_sma >= B_MIN_VOL_AVG
+    rvol = (v / vol_sma.where(vol_sma > 0)).fillna(0.0)
+    box_hi = h.shift(1).rolling(B_RANGE_LEN).max()
+    box_lo = l.shift(1).rolling(B_RANGE_LEN).min()
+    width = ((box_hi - box_lo) / box_lo * 100).where(box_lo > 0, 999.0)
+    near_bot = (l <= box_lo * (1 + B_NEAR_BOT / 100)) & (c > box_lo * 0.985)
+    bull = c > o
+    r = rsi(c, 14)
+    a = atr(d, B_ATR_LEN)
+    body = (c - o).abs()
+    rng = h - l
+    body_ratio = (body / rng.where(rng > 0) * 100).fillna(0.0)
+    in_base = price_ok & liq_ok & (width <= B_MAX_RANGE)
+    before = in_base & near_bot & bull & (r <= B_MAX_RSI) & (rvol >= B_RVOL_BEFORE) & (rvol < B_RVOL_BURST)
+    burst = in_base & near_bot & bull & (rvol >= B_RVOL_BURST) & (body_ratio >= 40.0)
+    pre_sig = bool(before.iloc[-1]) and not bool(before.iloc[-2]) and not bool(burst.iloc[-1])
+    brk_sig = bool(burst.iloc[-1]) and not bool(burst.iloc[-2])
+    i = -1
+    vals = {"price": float(c.iloc[i]), "open": float(o.iloc[i]), "box_hi": float(box_hi.iloc[i]), "box_lo": float(box_lo.iloc[i]),
+            "width": float(width.iloc[i]), "rvol": float(rvol.iloc[i]), "rsi": float(r.iloc[i]),
+            "stop": float(min(box_lo.iloc[i], l.iloc[i]) - a.iloc[i] * B_SL_MULT),
+            "bar": int(d.index[i].timestamp())}
+    return pre_sig, brk_sig, vals
+def alert_bottom_pre(sym, s, news):
+    lines = [
+        f"💰 السعر: {fp(s['price'])} | RVOL: {s['rvol']:.2f} | RSI: {s['rsi']:.0f}",
+        f"📍 قاع المسار: {fp(s['box_lo'])} (المسار {fp(s['box_lo'])} — {fp(s['box_hi'])} | {s['width']:.1f}%)",
+        "",
+        news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]
+    send(f"⚠️ قبل الانفجار (من تحت) {sym} (15m) | {fp(s['price'])}", "\n".join(lines), click=chart(sym), priority=4, tags=["warning"])
+def alert_bottom_brk(sym, s, news):
+    p = s["price"]
+    lines = [
+        f"💰 السعر: {fp(p)} | RVOL: {s['rvol']:.2f}",
+        f"📍 من قاع المسار {fp(s['box_lo'])} (المسار {fp(s['box_lo'])} — {fp(s['box_hi'])})",
+        f"🛑 وقف مقترح (أسفل القاع): {fp(s['stop'])} ({(s['stop'] / p - 1) * 100:.1f}%)",
+        "",
+        news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]
+    send(f"🚀 انفجار من تحت {sym} (15m) | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
+def check_bottom(yf, state, sym, d1, now):
+    """🟢 الدخول من تحت (قريب من الدعم) — كود «صائد الانفجار من تحت»"""
+    d1 = d1.dropna(subset=["Close"])
+    if len(d1) < 60 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+        return 0
+    r = pine_bottom(d1)
+    if not r:
+        return 0
+    pre_sig, brk_sig, s = r
+    n = 0
+    for kind, on in (("bpre", pre_sig), ("bbrk", brk_sig)):
+        if not on:
+            continue
+        with _lock:
+            seen = state["pine"].setdefault(sym, {})
+            if seen.get(kind) == s["bar"]:
+                continue
+            seen[kind] = s["bar"]
+            state["watch"][sym] = time.time()
+        find_exchange(yf, sym)
+        news = latest_news(yf, sym)
+        (alert_bottom_pre if kind == "bpre" else alert_bottom_brk)(sym, s, news)
+        n += 1
+    return n
 def check_pine(yf, state, sym, d1, now):
     if EARLY_MODE:
-        return check_early(yf, state, sym, d1, now)
+        return check_bottom(yf, state, sym, d1, now) + check_early(yf, state, sym, d1, now)
     if HUNTER_MODE:
         return check_hunter(yf, state, sym, d1, now)
     d1 = d1.dropna(subset=["Close"])
