@@ -52,6 +52,7 @@ TIGHT_MAX = 3.0          # النطاق كله داخل 3%
 TIGHT_TOP = 0.7          # والسعر يضغط على سقف النطاق (أعلى 30%)
 TIGHT_MIN_ACT = 40       # فيه صفقات في 40 دقيقة على الأقل من الساعة (سهم حي مو ميت)
 TIGHT_MIN_DOLLARS = 50_000   # سيولة الساعة (لما يتوفر الحجم)
+TIGHT_NEAR_LOW = 5.0     # 🟡 والتجميع قريب من قاع آخر 5 أيام (ما يكون السهم طالع أصلاً)
 TIGHT_COOLDOWN_MIN = 240
 TIGHT_MAX_PER_HOUR = 6
 # ===== متابعة الصفقة بعد 🚀 =====
@@ -865,6 +866,19 @@ def daily_base(yf, sym):
             break
         hi, lo, n = h, l, n + 1
     return n, hi, (lo if n else 0.0)
+def low_5d(yf, sym, d1):
+    """أقل سعر في آخر 5 أيام (من الشارت اليومي + اليوم)"""
+    long_base_days(yf, sym, 1.0)
+    d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
+    lows = []
+    if d is not None and not d.empty:
+        lows.append(float(d["Low"].iloc[-5:].min()))
+    et = d1.index.tz_convert(NY)
+    tday = d1[et.date == datetime.now(NY).date()]
+    if len(tday):
+        lows.append(float(tday["Low"].min()))
+    lows = [x for x in lows if x > 0]
+    return min(lows) if lows else 0.0
 def daily_drop(yf, sym, mid):
     """كم % السعر تحت أعلى إغلاق في آخر 10 أيام (موجب = نزول)"""
     long_base_days(yf, sym, mid)
@@ -886,7 +900,11 @@ def check(yf, state, sym, d1, now):
         if kind not in ENABLED:
             continue
         if kind == "move" and sym in state["pos"]:
-            continue                          # الصفقة مفتوحة — نتابعها بدل دخول جديد
+            continue
+        if kind == "tight":
+            lo5 = low_5d(yf, sym, d1)
+            if not lo5 or s["price"] > lo5 * (1 + TIGHT_NEAR_LOW / 100):
+                continue                      # طالع أصلاً — مو تجميع قبل الانفجار                          # الصفقة مفتوحة — نتابعها بدل دخول جديد
         if kind in ("move", "money", "absorb", "watch", "spring", "tight"):
             mid = s.get("mid", s["price"])
             s["days"] = long_base_days(yf, sym, mid)
