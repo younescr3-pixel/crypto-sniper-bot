@@ -45,6 +45,16 @@ ABS_TOTAL_DOLLARS = 50_000
 ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
 ABS_COOLDOWN_MIN = 60
 LONG_BASE_BAND = 10.0 # التجميع العرضي: أعلى وأقل سعر خلال الأيام داخل 10%
+# ===== صائد انفجار الأسهم < $5 (15m) — نفس كود Pine =====
+PINE_MODE = True          # يشتغل بس هذا الكود + الأخبار
+P_TF = 15                 # الفريم 15 دقيقة
+P_MAX_PRICE = 5.00        # الحد الأقصى لسعر السهم
+P_MIN_VOL_AVG = 100_000   # الحد الأدنى لمتوسط الفوليوم (15m)
+P_RVOL_MULT = 2.0         # مضاعف الفوليوم النسبي للانفجار
+P_RANGE_LEN = 16          # عدد شمعات المسار العرضي
+P_MAX_RANGE = 6.5         # أقصى عرض للمسار العرضي %
+P_BB_LEN, P_BB_MULT = 20, 2.0
+P_ATR_LEN, P_SL_MULT = 14, 1.5
 ENABLED = {"move", "tight"}   # 🟡 تجميع ضيق قبل الانفجار، 🚀 دخول (+ متابعة الصفقة + الأخبار)
 # ===== 🟡 تجميع ضيق قبل الانفجار =====
 TIGHT_BARS = 20          # آخر ساعة (20 شمعة 3 دقايق)
@@ -893,7 +903,88 @@ def base_span(s):
     w = (s["hi"] / s["lo"] - 1) * 100 if s.get("lo") else 0
     span = f"{days // 21} شهر تقريباً ({days} يوم تداول)" if days >= 22 else f"{days} أيام"
     return f"📦 تجميع عرضي {span} بين {fp(s['lo'])} و {fp(s['hi'])} ({w:.0f}%)"
+def pine15(d1):
+    """ترجمة حرفية لكود Pine: ترجع (تأهب، انفجار، القيم) للشمعة الحالية"""
+    d = d1.resample(f"{P_TF}min", label="left", closed="left").agg(
+        {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna(subset=["Close"])
+    if len(d) < P_BB_LEN + 17:
+        return None
+    o, h, l, c, v = d["Open"], d["High"], d["Low"], d["Close"], d["Volume"].fillna(0)
+    price_ok = c <= P_MAX_PRICE
+    vol_sma = v.rolling(20).mean()
+    liq_ok = vol_sma >= P_MIN_VOL_AVG
+    rvol = (v / vol_sma.where(vol_sma > 0)).fillna(0.0)
+    box_hi = h.shift(1).rolling(P_RANGE_LEN).max()
+    box_lo = l.shift(1).rolling(P_RANGE_LEN).min()
+    box_mid = (box_hi + box_lo) * 0.5
+    width = ((box_hi - box_lo) / box_lo * 100).where(box_lo > 0, 999.0)
+    basis = c.rolling(P_BB_LEN).mean()
+    dev = P_BB_MULT * c.rolling(P_BB_LEN).std(ddof=0)
+    bbw = ((2 * dev) / basis * 100).where(basis > 0, 999.0)
+    squeeze = bbw < bbw.shift(1).rolling(15).min() * 1.15
+    ema20 = c.ewm(span=20, adjust=False).mean()
+    a = atr(d, P_ATR_LEN)
+    near_top = (c >= box_mid) & (c <= box_hi * 1.01)
+    pre_acc = (rvol >= 1.2) & (rvol < P_RVOL_MULT) & (c > o)
+    pre = price_ok & liq_ok & (width <= P_MAX_RANGE) & (squeeze | (width <= 4.0)) & near_top & pre_acc
+    live = price_ok & liq_ok & (c > box_hi) & (h > box_hi) & (rvol >= P_RVOL_MULT) & (c > o) & (c >= ema20)
+    pre_sig = bool(pre.iloc[-1]) and not bool(pre.iloc[-2]) and not bool(live.iloc[-1])
+    brk_sig = bool(live.iloc[-1]) and not bool(live.iloc[-2])
+    i = -1
+    vals = {"price": float(c.iloc[i]), "open": float(o.iloc[i]), "box_hi": float(box_hi.iloc[i]), "box_lo": float(box_lo.iloc[i]),
+            "width": float(width.iloc[i]), "rvol": float(rvol.iloc[i]), "squeeze": bool(squeeze.iloc[i]),
+            "ema20": float(ema20.iloc[i]), "stop": float(c.iloc[i] - a.iloc[i] * P_SL_MULT),
+            "bar": int(d.index[i].timestamp())}
+    return pre_sig, brk_sig, vals
+def check_pine(yf, state, sym, d1, now):
+    d1 = d1.dropna(subset=["Close"])
+    if len(d1) < 60:
+        return 0
+    if now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+        return 0
+    r = pine15(d1)
+    if not r:
+        return 0
+    pre_sig, brk_sig, s = r
+    n = 0
+    for kind, on in (("pre", pre_sig), ("brk", brk_sig)):
+        if not on:
+            continue
+        with _lock:
+            seen = state["pine"].setdefault(sym, {})
+            if seen.get(kind) == s["bar"]:
+                continue
+            seen[kind] = s["bar"]
+            state["watch"][sym] = time.time()
+        find_exchange(yf, sym)
+        news = latest_news(yf, sym)
+        (alert_pine_pre if kind == "pre" else alert_pine_brk)(sym, s, news)
+        n += 1
+    return n
+def alert_pine_pre(sym, s, news):
+    lines = [
+        f"💰 السعر: {fp(s['price'])} | RVOL: {s['rvol']:.2f}",
+        f"📦 المسار العرضي: {fp(s['box_lo'])} — {fp(s['box_hi'])} ({s['width']:.1f}%)" + (" | انضغاط بولنجر" if s["squeeze"] else ""),
+        f"🎯 قريب من سقف المسار — الانفجار لو كسر {fp(s['box_hi'])} بفوليوم",
+        "",
+        news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]
+    send(f"🟡 تأهب {sym} — ما قبل الانفجار (15m) | {fp(s['price'])}", "\n".join(lines), click=chart(sym), priority=4, tags=["warning"])
+def alert_pine_brk(sym, s, news):
+    p = s["price"]
+    lines = [
+        f"💰 السعر: {fp(p)} | RVOL: {s['rvol']:.2f}",
+        f"🧱 اختراق سقف المسار {fp(s['box_hi'])} (المسار {fp(s['box_lo'])} — {fp(s['box_hi'])})",
+        f"🛑 وقف مقترح (ATR): {fp(s['stop'])} ({(s['stop'] / p - 1) * 100:.1f}%)",
+        "",
+        news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]
+    send(f"🚀 انفجار! {sym} — اختراق مؤكد (15m) | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
 def check(yf, state, sym, d1, now):
+    if PINE_MODE:
+        return check_pine(yf, state, sym, d1, now)
     n = 0
     if sym in state["pos"]:
         n += manage(yf, state, sym, d1, now)
@@ -1011,7 +1102,7 @@ def broad_loop(yf, state, stop_at):
         for i in range(0, len(syms), 300):
             chunk = syms[i:i + 300]
             try:
-                data = yf.download(chunk, period="1d", interval="1m", group_by="ticker",
+                data = yf.download(chunk, period="2d" if PINE_MODE else "1d", interval="1m", group_by="ticker",
                                    threads=True, progress=False, auto_adjust=False, prepost=True)
             except Exception as e:
                 log(f"broad chunk failed: {e}")
@@ -1022,6 +1113,10 @@ def broad_loop(yf, state, stop_at):
                     if d is None:
                         continue
                     d = d.dropna(subset=["Close"])
+                    if PINE_MODE and len(d):
+                        check_pine(yf, state, sym, d, datetime.now(timezone.utc))
+                    if PINE_MODE and len(d):
+                        d = d[d.index.tz_convert(NY).date == datetime.now(NY).date()]
                     if len(d) < 25:
                         continue
                     v, c = d["Volume"].fillna(0), d["Close"]
@@ -1075,12 +1170,12 @@ def scan(yf, state):
     log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
 def main():
     import yfinance as yf
-    state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}, "spring": {}, "spring_lvl": {}, "pos": {}, "tight": {}, "tight_hour": []}
+    state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}, "spring": {}, "spring_lvl": {}, "pos": {}, "tight": {}, "tight_hour": [], "pine": {}}
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
             raw = json.load(f)
         if raw.get("version") in (8, 9):
-            state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour") if k in raw})
+            state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour", "pine") if k in raw})
     except Exception:
         pass
     def save():
