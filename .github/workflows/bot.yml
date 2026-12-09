@@ -87,6 +87,10 @@ jobs:
           ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
           ABS_COOLDOWN_MIN = 60
           LONG_BASE_BAND = 10.0 # التجميع العرضي: أعلى وأقل سعر خلال الأيام داخل 10%
+          # ===== 🚀 MOMENTUM HUNTER PRO (15m) — نفس كود البايثون اللي أرسلته =====
+          HUNTER_MODE = True        # يشتغل بس هذا الكود + الأخبار
+          H_MIN_RVOL = 1.5
+          H_CONS_MAX_PER_HOUR = 10  # حماية: تنبيهات التجميع 🔵 بحد أقصى 10 بالساعة (عشان ntfy ما يوقف الرسائل)
           # ===== صائد الانفجار < $5 (قبل بشمعة/شمعتين + الانفجار الفعلي - 15m) — نفس كود Pine =====
           PINE_MODE = True          # يشتغل بس هذا الكود + الأخبار
           P_TF = 15                 # الفريم 15 دقيقة
@@ -992,7 +996,125 @@ jobs:
                       "stop": float(min(box_hi.iloc[i] * 0.99, l.iloc[i]) - a.iloc[i] * P_SL_MULT),
                       "bar": int(d.index[i].timestamp())}
               return pre_sig, brk_sig, vals
+          def hunter_bars(d1):
+              """شموع 15 دقيقة للجلسة الرسمية بس (زي yf.download بدون prepost)"""
+              et = d1.index.tz_convert(NY)
+              m = et.hour * 60 + et.minute
+              rth = d1[(m >= 9 * 60 + 30) & (m < 16 * 60)]
+              return rth.resample("15min", label="left", closed="left").agg(
+                  {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+          def h_sleepy(df, end):
+              """التجميع عند الشمعة رقم end (بدون الشمعة نفسها)"""
+              old = df.iloc[end - 20:end]
+              last8 = old.iloc[-8:]
+              pc = df["Close"].shift(1)
+              tr = pd.concat([df["High"] - df["Low"], (df["High"] - pc).abs(), (df["Low"] - pc).abs()], axis=1).max(axis=1)
+              a = float(tr.rolling(14).mean().iloc[end])
+              avg_rng = float((last8["High"] - last8["Low"]).mean())
+              hi, lo = float(last8["High"].max()), float(last8["Low"].min())
+              return a, old, last8, (avg_rng <= a * 0.75 and (hi - lo) <= a * 3.5), hi, lo
+          def h_alert(state, sym, event, candle, title, lines, yf, prio=4, tag="blue_circle"):
+              with _lock:
+                  al = state["hunter"].setdefault("alerts", {})
+                  key = f"{sym}_{event}"
+                  if al.get(key) == candle:
+                      return 0
+                  al[key] = candle
+                  state["watch"][sym] = time.time()
+              find_exchange(yf, sym)
+              news = latest_news(yf, sym)
+              body = lines + ["", news_line(news), f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
+              send(title, "\n".join(body), click=chart(sym), priority=prio, tags=[tag])
+              return 1
+          def check_hunter(yf, state, sym, d1, now):
+              d1 = d1.dropna(subset=["Close"])
+              if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+                  return 0
+              df = hunter_bars(d1)
+              if len(df) < 30:
+                  return 0
+              cur, prev = df.iloc[-1], df.iloc[-2]
+              price, open_p, low = float(cur["Close"]), float(cur["Open"]), float(cur["Low"])
+              high, volume = float(cur["High"]), float(cur["Volume"])
+              if not (MIN_PRICE <= price < MAX_PRICE):
+                  return 0
+              candle = str(df.index[-1])
+              a, old, last8, sleepy, range_high, range_low = h_sleepy(df, len(df) - 1)
+              if not np.isfinite(a) or a <= 0:
+                  return 0
+              avg_volume = float(old["Volume"].mean())
+              if avg_volume <= 0:
+                  return 0
+              rvol = volume / avg_volume
+              green = price > open_p
+              support, resistance = range_low, range_high
+              previous_low = float(old.iloc[-8:]["Low"].min())
+              previous_high = float(old.iloc[-5:]["High"].max())
+              hs = state["hunter"]
+              n = 0
+              P = lambda x: f"${x:.4f}"
+              # STAGE 1: التجميع (مرة وحدة لما يبدأ التجميع، مو كل شمعة)
+              if sleepy:
+                  was = h_sleepy(df, len(df) - 2)[3] if len(df) > 31 else False
+                  hour = [t for t in hs.setdefault("cons_hour", []) if time.time() - t < 3600]
+                  if not was and len(hour) < H_CONS_MAX_PER_HOUR:
+                      if h_alert(state, sym, "CONSOLIDATION", candle, f"🔵 مرحلة التجميع — مراقبة {sym} | {P(price)}",
+                                 [f"📍 قاع النطاق: {P(support)}", f"📍 قمة النطاق: {P(resistance)}",
+                                  "⏳ شموع متقاربة وحركة عرضية.", "نراقب بداية الحركة."], yf):
+                          hs["cons_hour"] = hour + [time.time()]
+                          n += 1
+              # STAGE 2: حركة مبكرة
+              if sleepy and high > previous_high and green and price > float(prev["Close"]) and rvol >= 0.8:
+                  n += h_alert(state, sym, "EARLY", candle, f"🔵 انتبه سهم تحرك — إشارة مبكرة {sym} | {P(price)}",
+                               [f"📊 RVOL: {rvol:.2f}", "السهم بدأ يتجاوز الشموع المتقاربة.", "راقب الاختراق والتأكيد."], yf)
+              # STAGE 3: تنظيف / سحب سيولة
+              if low < previous_low and price > previous_low and green and rvol >= 0.8:
+                  hs.setdefault("cleaned", {})[sym] = candle
+                  n += h_alert(state, sym, "CLEANING", candle, f"🟠 تنظيف محتمل — سحب سيولة {sym} | {P(price)}",
+                               [f"📍 القاع السابق: {P(previous_low)}", "📍 استعادة السعر فوق القاع.",
+                                "⚠️ ننتظر اختراق المقاومة لتأكيد الدخول."], yf, tag="orange_circle")
+              # STAGE 4 + 5: اختراق / شمعة ثانية
+              breakout = price > resistance and green and (price - open_p) >= a * 0.30 and rvol >= H_MIN_RVOL
+              second = breakout and float(prev["Close"]) > float(prev["Open"]) and price > float(prev["High"]) and rvol >= H_MIN_RVOL
+              was_cleaned = sym in hs.get("cleaned", {})
+              if breakout:
+                  entry = price
+                  stop = max(support - a * 0.15, entry - a * 1.2)
+                  if stop >= entry:
+                      stop = entry - a
+                  risk = entry - stop
+                  t1, t2, t3 = entry + risk * 1.5, entry + risk * 2.5, entry + risk * 3.5
+                  signal = ("شمعة ثانية قوية - تأكيد دخول" if second else
+                            "اختراق بعد التنظيف - دخول محتمل" if was_cleaned else "انفجار مباشر بدون تنظيف - دخول محتمل")
+                  n += h_alert(state, sym, "ENTRY", candle, f"🟢 تأكيد حركة — {signal} 🚀 {sym} | {P(price)}",
+                               [f"📊 RVOL: {rvol:.2f}", f"📍 المقاومة المخترقة: {P(resistance)}", f"📍 الدعم: {P(support)}",
+                                f"🎯 نقطة الدخول المرجعية: {P(entry)}", f"🛑 وقف الخسارة: {P(stop)}",
+                                f"🎯 الهدف الأول: {P(t1)}", f"🎯 الهدف الثاني: {P(t2)}", f"🎯 الهدف الثالث: {P(t3)}",
+                                "⚠️ دخول محتمل وليس ضماناً للنجاح."], yf, prio=5, tag="rocket")
+                  pos = hs.setdefault("positions", {})
+                  if sym not in pos:
+                      pos[sym] = {"entry": entry, "stop": stop, "target1": t1, "target2": t2, "target3": t3,
+                                  "created": candle, "reached": []}
+              # STAGE 6: الأهداف والوقف
+              position = hs.get("positions", {}).get(sym)
+              if position and candle != position["created"]:
+                  if price <= position["stop"]:
+                      n += h_alert(state, sym, "STOP", candle, f"🔴 تنبيه وقف الخسارة {sym} | {P(price)}",
+                                   [f"الوقف: {P(position['stop'])}"], yf, prio=5, tag="red_circle")
+                      hs["positions"].pop(sym, None)
+                      return n
+                  for key, tp, name in (("TARGET1", position["target1"], "الأول"), ("TARGET2", position["target2"], "الثاني"),
+                                        ("TARGET3", position["target3"], "الثالث")):
+                      if price >= tp and key not in position["reached"]:
+                          n += h_alert(state, sym, key, candle, f"🎯 تحقق الهدف {name} {sym} | {P(price)}",
+                                       [f"مستوى الهدف: {P(tp)}"], yf, prio=5, tag="dart")
+                          position["reached"].append(key)
+                  if "TARGET3" in position["reached"]:
+                      hs["positions"].pop(sym, None)
+              return n
           def check_pine(yf, state, sym, d1, now):
+              if HUNTER_MODE:
+                  return check_hunter(yf, state, sym, d1, now)
               d1 = d1.dropna(subset=["Close"])
               if len(d1) < 60:
                   return 0
@@ -1226,12 +1348,12 @@ jobs:
               log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
           def main():
               import yfinance as yf
-              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}, "spring": {}, "spring_lvl": {}, "pos": {}, "tight": {}, "tight_hour": [], "pine": {}}
+              state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}, "spring": {}, "spring_lvl": {}, "pos": {}, "tight": {}, "tight_hour": [], "pine": {}, "hunter": {}}
               try:
                   with open(STATE_FILE, encoding="utf-8") as f:
                       raw = json.load(f)
                   if raw.get("version") in (8, 9):
-                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour", "pine") if k in raw})
+                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour", "pine", "hunter") if k in raw})
               except Exception:
                   pass
               def save():
