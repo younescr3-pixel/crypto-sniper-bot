@@ -16,6 +16,16 @@ if isinstance(d1.columns, pd.MultiIndex): d1.columns = d1.columns.get_level_valu
 d1 = d1.dropna(subset=["Close"]); d1.index = d1.index.tz_convert("UTC")
 day = d1.index[-1].tz_convert(R).date()
 t0 = pd.Timestamp(f"{day} {a}", tz=R); t1 = pd.Timestamp(f"{day} {b}", tz=R)
+_, dd = S.to_bars(d1[d1.index < t0.tz_convert("UTC")])
+print("last bar before:", dd.index[-1].tz_convert(R), len(dd))
+for W in (3, 5, 8, 10, 12, 15):
+    hi, lo, n = 0, 9e9, 0
+    for i in range(len(dd) - 1, -1, -1):
+        hh, ll = max(hi, dd.High.iloc[i]), min(lo, dd.Low.iloc[i])
+        if (hh / ll - 1) * 100 > W: break
+        hi, lo, n = hh, ll, n + 1
+    seg = dd.iloc[-n:] if n else dd.iloc[-1:]
+    print(f"W{W}%: {n} bars ({n*3/60:.1f}h) hi {hi:.4f} lo {lo:.4f} from {seg.index[0].tz_convert(R)} avgRange {(seg.High-seg.Low).mean():.4f} vol {seg.Volume.mean():.0f}")
 t = t0
 while t <= t1:
     for sec in (40, 100, 160):
