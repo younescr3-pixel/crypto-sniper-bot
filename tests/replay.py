@@ -33,6 +33,9 @@ while t <= t1:
         part = d1[d1.index <= now - pd.Timedelta(seconds=sec % 60 + 1)] if False else d1[d1.index < pd.Timestamp(now).floor("1min") + pd.Timedelta(minutes=0)]
         part = d1[d1.index <= pd.Timestamp(now).floor("1min")]
         res = S.analyze(part, now)
+        _, dd = S.to_bars(part)
+        lv = dd.iloc[-1]; base = dd.iloc[-31:-1]
+        print(pd.Timestamp(now).tz_convert(R).strftime("%H:%M:%S"), "live O%.3f H%.3f L%.3f C%.3f V%d | base hi %.3f | 1m bars in last 6m %d" % (lv.Open, lv.High, lv.Low, lv.Close, lv.Volume, base.High.max(), (part.index > part.index[-1] - pd.Timedelta(minutes=6)).sum()))
         for k, s in res:
             if k in ("move", "spring"):
                 print(pd.Timestamp(now).tz_convert(R).strftime("%H:%M:%S"), k, "box" if s.get("box") else "",
