@@ -17,7 +17,7 @@ BAR_MIN = 3          # فريم 3 دقايق (يتبنى من شموع الدق�
 MIN_PRICE = 0.01
 MAX_PRICE = 5.00
 MAX_START_PRICE = MAX_PRICE
-MAX_MCAP = 500_000_000
+MAX_MCAP = 10 ** 15   # كل الأسهم تحت 5$ بدون حد للقيمة السوقية
 SCAN_EVERY_SEC = 15  # يفحص الشمعة وهي تتكوّن كل 15 ثانية
 MIN_BAR_SEC = 20     # أقل وقت من بداية الشمعة قبل الحكم عليها
 HOT_MINUTES = 90
@@ -45,7 +45,20 @@ ABS_TOTAL_DOLLARS = 50_000
 ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
 ABS_COOLDOWN_MIN = 60
 LONG_BASE_BAND = 10.0 # التجميع العرضي: أعلى وأقل سعر خلال الأيام داخل 10%
-ENABLED = {"move"}   # 🚀 زخم بداية دخول مضارب (+ الأخبار دايماً)
+ENABLED = {"move", "tight"}   # 🟡 تجميع ضيق قبل الانفجار، 🚀 دخول (+ متابعة الصفقة + الأخبار)
+# ===== 🟡 تجميع ضيق قبل الانفجار =====
+TIGHT_BARS = 20          # آخر ساعة (20 شمعة 3 دقايق)
+TIGHT_MAX = 3.0          # النطاق كله داخل 3%
+TIGHT_TOP = 0.7          # والسعر يضغط على سقف النطاق (أعلى 30%)
+TIGHT_MIN_ACT = 40       # فيه صفقات في 40 دقيقة على الأقل من الساعة (سهم حي مو ميت)
+TIGHT_MIN_DOLLARS = 50_000   # سيولة الساعة (لما يتوفر الحجم)
+TIGHT_COOLDOWN_MIN = 240
+TIGHT_MAX_PER_HOUR = 6
+# ===== متابعة الصفقة بعد 🚀 =====
+EXPLODE_PCT = 5.0        # 💥 انفجار: السعر +5% فوق الدخول
+CONT_STEP = 7.0          # 🔁 استمرار: قمة جديدة +7% فوق آخر قمة نبّهنا عليها
+TRAIL_PCT = 4.0          # 🔴 خروج: نزل 4% من القمة بعد الانفجار
+POS_MAX_HOURS = 6
 DOWNTREND_DAYS = 10   # مو بعد نزول: نشوف آخر 10 أيام
 # ===== 🪤 Spring (نهاية التجميع — وايكوف) =====
 SPRING_GREENS = 3     # 🪤 Spring: 3 شموع خضراء أو أكثر
@@ -506,6 +519,19 @@ def analyze(d1, now):
                                        "g_hi": float(g_bars["High"].max()),
                                        "dollars": dollars, "mid": c_now, "flat": True,
                                        "bar": int(closed_bars.index[-1].timestamp())}))
+    # 🟡 تجميع ضيق: آخر ساعة داخل 3% والسعر يضغط على السقف
+    cb = d.iloc[:-1] if live else d
+    if len(cb) > TIGHT_BARS:
+        tb = cb.iloc[-TIGHT_BARS:]
+        t_hi, t_lo = float(tb["High"].max()), float(tb["Low"].min())
+        t_c = float(tb["Close"].iloc[-1])
+        mins = d1[(d1.index >= tb.index[0]) & (d1.index < tb.index[-1] + pd.Timedelta(minutes=BAR_MIN))]
+        t_dol = float((mins["Close"] * mins["Volume"].fillna(0)).sum())
+        if (t_lo > 0 and (t_hi / t_lo - 1) * 100 <= TIGHT_MAX and t_hi > t_lo
+                and (t_c - t_lo) / (t_hi - t_lo) >= TIGHT_TOP and len(mins) >= TIGHT_MIN_ACT
+                and (t_dol >= TIGHT_MIN_DOLLARS or t_dol == 0) and MIN_PRICE <= t_c < MAX_PRICE):
+            out.append(("tight", {"price": t_c, "hi": t_hi, "lo": t_lo, "mid": (t_hi + t_lo) / 2, "act": len(mins),
+                                  "dollars": t_dol, "bar": int(tb.index[-1].timestamp())}))
     # 🚀 الشمعة الحالية وهي تتكوّن
     if live and elapsed >= MIN_BAR_SEC:
         base = d.iloc[-1 - BASE_N:-1]
@@ -690,6 +716,73 @@ def alert_move(sym, s, news):
     send(f"🚀 زخم {sym} — بداية دخول مضارب | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
 import threading
 _lock = threading.Lock()
+def alert_tight(sym, s, news):
+    w = (s["hi"] / s["lo"] - 1) * 100
+    lines = [
+        f"📦 يمشي عرضي في نطاق ضيق آخر ساعة: {fp(s['lo'])} — {fp(s['hi'])} ({w:.1f}%)",
+        f"💰 السعر الحين: {fp(s['price'])} — يضغط على سقف النطاق",
+        f"🎯 الدخول لما يكسر {fp(s['hi'])} بقوة — يجيك 🚀",
+        "",
+        news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]
+    send(f"🟡 قبل الانفجار {sym} — تجميع ضيق | {fp(s['price'])}", "\n".join(lines), click=chart(sym), priority=4, tags=["eyes"])
+def manage(yf, state, sym, d1, now):
+    """متابعة الصفقة: 💥 انفجار ← 🔁 استمرار ← 🔴 خروج"""
+    ps = state["pos"][sym]
+    _, d = to_bars(d1)
+    if len(d) < 12:
+        return 0
+    since = d[d.index >= pd.Timestamp(ps["bar"], unit="s", tz="UTC")]
+    if not len(since):
+        return 0
+    p = float(d["Close"].iloc[-1])
+    peak = max(ps["peak"], float(since["High"].max()))
+    ps["peak"] = peak
+    e = ps["e"]
+    gain = lambda x: (x / e - 1) * 100
+    live = (now - d.index[-1].to_pydatetime()).total_seconds() < BAR_MIN * 60
+    closed = d.iloc[:-1] if live else d
+    ema9 = closed["Close"].ewm(span=9, adjust=False).mean()
+    after = closed[closed.index > pd.Timestamp(ps["bar"], unit="s", tz="UTC")]
+    msg, title, tag, done = None, None, None, False
+    if time.time() - ps["t"] > POS_MAX_HOURS * 3600 or not session(now):
+        with _lock:
+            state["pos"].pop(sym, None)
+        return 0
+    stop = max(ps["stop"], e) if ps["boom"] else ps["stop"]       # بعد الانفجار الوقف على الدخول
+    trail = peak * (1 - TRAIL_PCT / 100)
+    faded = (len(after) >= 3 and all(float(after["Close"].iloc[-k]) < float(ema9.iloc[-k])
+                                       and float(after["Close"].iloc[-k]) < float(after["Open"].iloc[-k]) for k in (1, 2)))
+    if p <= stop:
+        title, tag, done = f"🔴 خروج {sym} — ضرب الوقف | {fp(p)}", "red_circle", True
+        why = "🛑 السعر نزل تحت الوقف"
+    elif ps["boom"] and p <= trail:
+        title, tag, done = f"🔴 خروج {sym} — جني ربح | {fp(p)}", "red_circle", True
+        why = f"📉 نزل {TRAIL_PCT:.0f}% من القمة {fp(peak)} — المضارب بدأ يبيع"
+    elif faded:
+        title, tag, done = f"🔴 خروج {sym} — الزخم انتهى | {fp(p)}", "red_circle", True
+        why = "📉 شمعتين حمر تحت متوسط 9 — المضارب طلع"
+    elif not ps["boom"] and peak >= e * (1 + EXPLODE_PCT / 100):
+        ps["boom"], ps["note"] = True, peak
+        title, tag = f"💥 انفجار {sym} {gain(peak):+.1f}% | {fp(p)}", "boom"
+        why = f"🚀 طار من الدخول {fp(e)} إلى {fp(peak)}\n🛡️ ارفع الوقف على الدخول {fp(e)} — الخروج لو نزل تحت {fp(trail)}"
+    elif (ps["boom"] and peak >= ps["note"] * (1 + CONT_STEP / 100) and len(after)
+          and float(after["Close"].iloc[-1]) > float(ema9.iloc[-1])):
+        ps["note"] = peak
+        title, tag = f"🔁 استمرار {sym} {gain(peak):+.1f}% | {fp(p)}", "repeat"
+        why = f"💪 المضارب لسع موجود — قمة جديدة {fp(peak)} والسعر فوق متوسط 9\n🛡️ الوقف المتحرك: {fp(trail)}"
+    if not title:
+        return 0
+    if done:
+        with _lock:
+            state["pos"].pop(sym, None)
+            state["moves"][sym] = time.time()
+    lines = [why, f"💰 الدخول {fp(e)} ← الحين {fp(p)} ({gain(p):+.1f}%) | القمة {fp(peak)} ({gain(peak):+.1f}%)", "",
+             news_line(latest_news(yf, sym)),
+             f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
+    send(title, "\n".join(lines), click=chart(sym), priority=5 if not done else 4, tags=[tag])
+    return 1
 def get_frame(data, sym, n):
     if isinstance(data.columns, pd.MultiIndex):
         if sym not in data.columns.get_level_values(0):
@@ -746,10 +839,14 @@ def base_span(s):
     return f"📦 تجميع عرضي {span} بين {fp(s['lo'])} و {fp(s['hi'])} ({w:.0f}%)"
 def check(yf, state, sym, d1, now):
     n = 0
+    if sym in state["pos"]:
+        n += manage(yf, state, sym, d1, now)
     for kind, s in analyze(d1, now):
         if kind not in ENABLED:
             continue
-        if kind in ("move", "money", "absorb", "watch", "spring"):
+        if kind == "move" and sym in state["pos"]:
+            continue                          # الصفقة مفتوحة — نتابعها بدل دخول جديد
+        if kind in ("move", "money", "absorb", "watch", "spring", "tight"):
             mid = s.get("mid", s["price"])
             s["days"] = long_base_days(yf, sym, mid)
             if kind == "move":
@@ -793,6 +890,18 @@ def check(yf, state, sym, d1, now):
                 if time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
                     continue
                 state["moves"][sym] = time.time()
+                state["watch"][sym] = time.time()
+                state["pos"][sym] = {"e": s["price"], "stop": s["stop"], "peak": s["price"], "t": time.time(),
+                                     "bar": s["bar"], "boom": False, "note": s["price"]}
+            elif kind == "tight":
+                hour = [t for t in state["tight_hour"] if time.time() - t < 3600]
+                if (time.time() - state["tight"].get(sym, 0) < TIGHT_COOLDOWN_MIN * 60
+                        or time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60
+                        or len(hour) >= TIGHT_MAX_PER_HOUR):
+                    continue
+                state["tight"][sym] = time.time()
+                state["tight_hour"] = hour + [time.time()]
+                state["watch"][sym] = time.time()
             elif kind == "spring":
                 if time.time() - state["spring"].get(sym, 0) < SPRING_COOLDOWN_MIN * 60:
                     continue
@@ -822,7 +931,7 @@ def check(yf, state, sym, d1, now):
         find_exchange(yf, sym)
         news = latest_news(yf, sym)
         {"move": alert_move, "money": alert_money, "watch": alert_watch, "boom": alert_boom,
-         "absorb": alert_absorb, "spring": alert_spring}[kind](sym, s, news)
+         "absorb": alert_absorb, "spring": alert_spring, "tight": alert_tight}[kind](sym, s, news)
         n += 1
     return n
 def broad_loop(yf, state, stop_at):
@@ -897,12 +1006,12 @@ def scan(yf, state):
     log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
 def main():
     import yfinance as yf
-    state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}, "spring": {}, "spring_lvl": {}}
+    state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}, "spring": {}, "spring_lvl": {}, "pos": {}, "tight": {}, "tight_hour": []}
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
             raw = json.load(f)
         if raw.get("version") in (8, 9):
-            state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day") if k in raw})
+            state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour") if k in raw})
     except Exception:
         pass
     def save():
