@@ -737,6 +737,7 @@ jobs:
               p = s["price"]
               pct = lambda x: (x / p - 1) * 100
               lines = [
+                  s["rate"][1] if s.get("rate") else "",
                   f"💰 الدخول: {fp(p)} (الشمعة فتحت {fp(s['open'])} — لها {s['sec']} ثانية)",
                   (f"📦 صندوق تجميع عرضي {s['box_n'] * BAR_MIN / 60:.1f} ساعة بين {fp(s['lo'])} و {fp(s['hi'])} — شموع صغيرة وسيولة جافة"
                    if s.get("box") else f"⚡ زخم مفاجئ — بداية دخول مضارب"),
@@ -755,9 +756,49 @@ jobs:
                   news_line(news),
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
               ]
-              send(f"🚀 زخم {sym} — بداية دخول مضارب | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
+              stars = ("⭐" * s["rate"][0] if s["rate"][0] else "☆") if s.get("rate") else ""
+              send(f"🚀 زخم {sym} {stars} — بداية دخول مضارب | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
           import threading
           _lock = threading.Lock()
+          def float_shares(yf, sym):
+              fc = _cache.setdefault("float", {})
+              if sym not in fc:
+                  try:
+                      info = yf.Ticker(sym).info
+                      fc[sym] = info.get("floatShares") or info.get("sharesOutstanding") or 0
+                  except Exception:
+                      fc[sym] = 0
+              return fc[sym]
+          def rating(yf, sym, d1, s, news):
+              """⭐ تقييم قوة الفرصة: فلوت صغير، خبر، حجم ضخم، طالع اليوم، سيولة اليوم"""
+              p = s["price"]
+              et = d1.index.tz_convert(NY)
+              today = et.date == datetime.now(NY).date()
+              prev = d1[(~today) & (et.hour * 60 + et.minute < 16 * 60) & (et.hour * 60 + et.minute >= 9 * 60 + 30)]
+              pc = float(prev["Close"].iloc[-1]) if len(prev) else 0.0
+              chg = (p / pc - 1) * 100 if pc else 0.0
+              tday = d1[today]
+              dol = float((tday["Close"] * tday["Volume"].fillna(0)).sum())
+              fl = float_shares(yf, sym)
+              vx = s.get("volx", 0) or 0
+              n_age = news[1] if news else None
+              marks = [
+                  bool(fl and fl < 20e6),
+                  n_age is not None and n_age <= 24 * 60,
+                  vx >= 10,
+                  chg >= 10,
+                  dol >= 1e6,
+              ]
+              fmt = lambda x: f"{x / 1e6:.1f}M" if x >= 1e6 else f"{x / 1e3:.0f}K"
+              parts = [
+                  ("🔢 فلوت " + fmt(fl)) if fl else "🔢 فلوت ؟",
+                  ("📰 خبر قبل " + (f"{n_age:.0f} د" if n_age < 120 else f"{n_age / 60:.0f} س")) if n_age is not None else "📰 بدون خبر",
+                  f"📊 حجم {vx:.0f}×" if vx else "📊 حجم ؟",
+                  f"📈 اليوم {chg:+.0f}%" if pc else "📈 اليوم ؟",
+                  f"💵 سيولة اليوم {fmt(dol)}$" if dol else "💵 سيولة ؟",
+              ]
+              n = sum(marks)
+              return n, f"{'⭐' * n}{'☆' * (5 - n)} " + " | ".join(parts)
           def alert_tight(sym, s, news):
               w = (s["hi"] / s["lo"] - 1) * 100
               lines = [
@@ -972,6 +1013,11 @@ jobs:
                           state["watch"][sym] = time.time()
                   find_exchange(yf, sym)
                   news = latest_news(yf, sym)
+                  if kind == "move":
+                      try:
+                          s["rate"] = rating(yf, sym, d1, s, news)
+                      except Exception as e:
+                          log(f"rating {sym}: {e}")
                   {"move": alert_move, "money": alert_money, "watch": alert_watch, "boom": alert_boom,
                    "absorb": alert_absorb, "spring": alert_spring, "tight": alert_tight}[kind](sym, s, news)
                   n += 1
