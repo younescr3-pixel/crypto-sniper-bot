@@ -88,6 +88,9 @@ jobs:
           ABS_COOLDOWN_MIN = 60
           LONG_BASE_BAND = 10.0 # التجميع العرضي: أعلى وأقل سعر خلال الأيام داخل 10%
           # ===== 🚀 MOMENTUM HUNTER PRO (15m) — نفس كود البايثون اللي أرسلته =====
+          EARLY_MODE = True         # 🚀 MOMENTUM HUNTER PRO - EARLY EXPLOSION (1m مراقبة + 15m استراتيجية)
+          E_MIN_RVOL = 1.8
+          E_BB_PERIOD, E_BB_STD = 20, 2
           HUNTER_MODE = True        # يشتغل بس هذا الكود + الأخبار
           H_MIN_RVOL = 1.5
           H_CONS_MAX_PER_HOUR = 10  # حماية: تنبيهات التجميع 🔵 بحد أقصى 10 بالساعة (عشان ntfy ما يوقف الرسائل)
@@ -1112,7 +1115,120 @@ jobs:
                   if "TARGET3" in position["reached"]:
                       hs["positions"].pop(sym, None)
               return n
+          def e_send(title, lines, sym, prio=5, tag="rocket"):
+              lines = lines + [f"🕒 {datetime.now(RIYADH).strftime('%H:%M:%S')} بتوقيت الرياض — {session_name()}"]
+              send(title, "\n".join(lines), click=chart(sym), priority=prio, tags=[tag])
+          def check_early(yf, state, sym, d1, now):
+              """ترجمة كود MOMENTUM HUNTER PRO - EARLY EXPLOSION"""
+              d1 = d1.dropna(subset=["Close"])
+              if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+                  return 0
+              et = d1.index.tz_convert(NY)
+              m = et.hour * 60 + et.minute
+              df = d1[(m >= 9 * 60 + 30) & (m < 16 * 60)].copy()          # prepost=False
+              df.index = df.index.tz_convert(NY)
+              if len(df) < 100:
+                  return 0
+              es = state["hunter"].setdefault("early", {"alerts": {}, "positions": {}})
+              n = 0
+              last, prev1 = df.iloc[-1], df.iloc[-2]
+              price, minute_open, minute_volume = float(last["Close"]), float(last["Open"]), float(last["Volume"])
+              # ===== مراقبة الصفقة (الوقف والأهداف) =====
+              p = es["positions"].get(sym)
+              if p:
+                  if price <= p["stop"]:
+                      e_send(f"🔴 وقف الخسارة: {sym} | ${price:.4f}", [f"السعر: ${price:.4f}", f"الوقف: ${p['stop']:.4f}"], sym, tag="red_circle")
+                      es["positions"].pop(sym, None)
+                      n += 1
+                  else:
+                      for key, value, name in (("TARGET1", p["target1"], "الأول"), ("TARGET2", p["target2"], "الثاني"),
+                                               ("TARGET3", p["target3"], "الثالث")):
+                          if price >= value and key not in p["reached"]:
+                              e_send(f"🎯 تحقق الهدف {name} {sym} | ${price:.4f}", [f"السهم: {sym}", f"السعر: ${price:.4f}"], sym, tag="dart")
+                              p["reached"].append(key)
+                              n += 1
+                      if "TARGET3" in p["reached"]:
+                          es["positions"].pop(sym, None)
+              if not (MIN_PRICE <= price < MAX_PRICE):
+                  return n
+              bars = df.resample("15min", origin="start_day", offset="9h30min").agg(
+                  {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+              if len(bars) < 30:
+                  return n
+              completed, current15 = bars.iloc[:-1], bars.iloc[-1]
+              if len(completed) < 25:
+                  return n
+              candle_time = str(bars.index[-1])
+              pc = completed["Close"].shift(1)
+              tr = pd.concat([completed["High"] - completed["Low"], (completed["High"] - pc).abs(), (completed["Low"] - pc).abs()], axis=1).max(axis=1)
+              a = float(tr.rolling(14).mean().iloc[-1])
+              if not np.isfinite(a) or a <= 0:
+                  return n
+              closes = completed["Close"]
+              middle = closes.rolling(E_BB_PERIOD).mean()
+              std = closes.rolling(E_BB_PERIOD).std()
+              upper, lower = middle + E_BB_STD * std, middle - E_BB_STD * std
+              bb_upper = float(upper.iloc[-1])
+              bandwidth = (upper - lower) / middle.replace(0, np.nan)
+              current_width, previous_width = float(bandwidth.iloc[-1]), float(bandwidth.iloc[-2])
+              squeeze = current_width <= float(bandwidth.iloc[-60:].median()) * 0.85
+              band_expanding = current_width >= previous_width
+              old = completed.iloc[-8:]
+              support, resistance = float(old["Low"].min()), float(old["High"].max())
+              sleepy = float((old["High"] - old["Low"]).mean()) <= a * 0.75 and (resistance - support) <= a * 3.5
+              base_ready = sleepy or squeeze
+              avg_1m = float(df["Volume"].iloc[-21:-1].mean())
+              if avg_1m <= 0:
+                  return n
+              rvol = minute_volume / avg_1m
+              green_minute = price > minute_open
+              bullish_15m = price > float(current15["Open"])
+              prev_price = float(prev1["Close"])
+              momentum = price > prev_price and (price - prev_price) / prev_price >= 0.002
+              current_low = float(current15["Low"])
+              cleaning = current_low < support and price > support and bullish_15m
+              breakout = (price > resistance and price > bb_upper and base_ready and rvol >= E_MIN_RVOL
+                          and (green_minute or bullish_15m) and momentum)
+              not_late = price <= resistance + a * 0.60
+              if not breakout or not not_late:
+                  return n
+              entry = price
+              stop = (min(support, current_low) if cleaning else support) - a * 0.10
+              if stop >= entry:
+                  return n
+              risk = entry - stop
+              t1, t2, t3 = entry + risk * 1.5, entry + risk * 2.5, entry + risk * 3.5
+              key = f"{sym}_{candle_time}"
+              with _lock:
+                  if es["alerts"].get(key):
+                      return n
+                  es["alerts"][key] = True
+                  state["watch"][sym] = time.time()
+              find_exchange(yf, sym)
+              news = latest_news(yf, sym)
+              signal = "اختراق بعد تنظيف محتمل" if cleaning else "بداية انفجار - اختراق مبكر"
+              e_send(f"🚀🚀 تأكيد اختراق مبكر {sym} | ${price:.4f}", [
+                  f"📊 RVOL: {rvol:.2f}",
+                  f"📈 Bollinger: اختراق الحد العلوي: نعم | انضغاط سابق: {'نعم' if squeeze else 'لا'} | اتساع: {'نعم' if band_expanding else 'لم يتأكد بعد'}",
+                  f"⚡ نوع الحركة: {signal}",
+                  f"🧹 تنظيف: {'نعم' if cleaning else 'لا'}",
+                  f"📍 المقاومة المخترقة: ${resistance:.4f}",
+                  f"📍 الدعم: ${support:.4f}",
+                  f"🎯 الدخول المرجعي: ${entry:.4f}",
+                  f"🛑 وقف الخسارة: ${stop:.4f}",
+                  f"🎯 الهدف الأول: ${t1:.4f}",
+                  f"🎯 الهدف الثاني: ${t2:.4f}",
+                  f"🎯 الهدف الثالث: ${t3:.4f}",
+                  "",
+                  news_line(news),
+                  "⚠️ إشارة فنية احتمالية وليست ضماناً.",
+              ], sym)
+              es["positions"][sym] = {"entry": entry, "stop": stop, "target1": t1, "target2": t2, "target3": t3,
+                                      "created": candle_time, "reached": []}
+              return n + 1
           def check_pine(yf, state, sym, d1, now):
+              if EARLY_MODE:
+                  return check_early(yf, state, sym, d1, now)
               if HUNTER_MODE:
                   return check_hunter(yf, state, sym, d1, now)
               d1 = d1.dropna(subset=["Close"])
