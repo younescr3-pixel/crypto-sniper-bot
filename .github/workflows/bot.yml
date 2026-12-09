@@ -580,7 +580,7 @@ jobs:
                       dry = pv_ <= 0 or bv <= pv_ * BOX_DRY
                       box = {"ok": small and dry, "hi": bx_hi, "lo": bx_lo, "n": nbx, "bv": bv}
                   box["act"] = int((d1.index >= d.index[-1]).sum())
-                  bb = box_break(d, now, box)
+                  bb = None                       # ألغينا شرط التجميع — زخم فقط
                   if bb:
                       out.append(("move", bb))
                   vol = d["Volume"].iloc[:-1]
