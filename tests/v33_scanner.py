@@ -45,17 +45,19 @@ ABS_TOTAL_DOLLARS = 50_000
 ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
 ABS_COOLDOWN_MIN = 60
 LONG_BASE_BAND = 10.0 # التجميع العرضي: أعلى وأقل سعر خلال الأيام داخل 10%
-# ===== صائد الانفجار من تحت < $5 (مخفف - 15m) — نفس كود Pine =====
+# ===== صائد الانفجار < $5 (قبل بشمعة/شمعتين + الانفجار الفعلي - 15m) — نفس كود Pine =====
 PINE_MODE = True          # يشتغل بس هذا الكود + الأخبار
 P_TF = 15                 # الفريم 15 دقيقة
 P_MAX_PRICE = 5.00        # الحد الأقصى لسعر السهم
 P_MIN_VOL_AVG = 35_000    # الحد الأدنى لمتوسط الفوليوم (15m)
-P_RVOL_BEFORE = 0.85      # RVOL لتنبيه قبل الانفجار
-P_RVOL_BURST = 1.45       # RVOL لتنبيه عند الانفجار
-P_RANGE_LEN = 14          # عدد شمعات المسار العرضي
-P_MAX_RANGE = 10.0        # أقصى عرض للمسار العرضي %
-P_NEAR_BOT = 2.5          # القرب المسموح من قاع المسار %
-P_MAX_RSI = 52.0          # الحد الأقصى لـ RSI قبل الانفجار
+P_RVOL_PRE_MIN = 1.05     # الحد الأدنى لـ RVOL قبل الانفجار
+P_RVOL_PRE_MAX = 1.75     # الحد الأقصى لـ RVOL قبل الانفجار
+P_RVOL_REAL = 2.00        # RVOL للانفجار الفعلي
+P_RANGE_LEN = 14          # عدد شمعات التجميع
+P_MAX_RANGE = 8.5         # أقصى عرض لمنطقة التجميع %
+P_NEAR_TOP = 3.0          # المسافة المسموحة تحت السقف قبل الانفجار %
+P_MIN_BODY = 55.0         # الحد الأدنى لنسبة جسم شمعة الانفجار %
+P_MAX_WICK = 25.0         # الحد الأقصى للذيل العلوي %
 P_ATR_LEN, P_SL_MULT = 14, 1.2
 ENABLED = {"move", "tight"}   # 🟡 تجميع ضيق قبل الانفجار، 🚀 دخول (+ متابعة الصفقة + الأخبار)
 # ===== 🟡 تجميع ضيق قبل الانفجار =====
@@ -906,10 +908,10 @@ def base_span(s):
     span = f"{days // 21} شهر تقريباً ({days} يوم تداول)" if days >= 22 else f"{days} أيام"
     return f"📦 تجميع عرضي {span} بين {fp(s['lo'])} و {fp(s['hi'])} ({w:.0f}%)"
 def pine15(d1):
-    """ترجمة حرفية لكود Pine «صائد الانفجار من تحت < $5 (مخفف - 15m)»"""
+    """ترجمة حرفية لكود Pine «صائد الانفجار < $5 (قبل بشمعة/شمعتين + الانفجار الفعلي - 15m)»"""
     d = d1.resample(f"{P_TF}min", label="left", closed="left").agg(
         {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna(subset=["Close"])
-    if len(d) < 22:
+    if len(d) < 36:
         return None
     o, h, l, c, v = d["Open"], d["High"], d["Low"], d["Close"], d["Volume"].fillna(0)
     price_ok = c <= P_MAX_PRICE
@@ -918,23 +920,34 @@ def pine15(d1):
     rvol = (v / vol_sma.where(vol_sma > 0)).fillna(0.0)
     box_hi = h.shift(1).rolling(P_RANGE_LEN).max()
     box_lo = l.shift(1).rolling(P_RANGE_LEN).min()
+    box_mid = (box_hi + box_lo) * 0.5
     width = ((box_hi - box_lo) / box_lo * 100).where(box_lo > 0, 999.0)
-    near_bot = (l <= box_lo * (1 + P_NEAR_BOT / 100)) & (c > box_lo * 0.985)
-    bull = c > o
+    basis = c.rolling(20).mean()
+    dev = 2.0 * c.rolling(20).std(ddof=0)
+    bbw = ((2 * dev) / basis * 100).where(basis > 0, 999.0)
+    compressed = (width <= P_MAX_RANGE) | (bbw < bbw.shift(1).rolling(12).min() * 1.15)
     r = rsi(c, 14)
-    a = atr(d, P_ATR_LEN)
-    body = (c - o).abs()
+    mom_up = (r >= 48.0) & (r <= 70.0) & (c >= box_mid)
+    bull = c > o
+    body_top = pd.concat([o, c], axis=1).max(axis=1)
     rng = h - l
-    body_ratio = (body / rng.where(rng > 0) * 100).fillna(0.0)
-    in_base = price_ok & liq_ok & (width <= P_MAX_RANGE)
-    before = in_base & near_bot & bull & (r <= P_MAX_RSI) & (rvol >= P_RVOL_BEFORE) & (rvol < P_RVOL_BURST)
-    burst = in_base & near_bot & bull & (rvol >= P_RVOL_BURST) & (body_ratio >= 40.0)
-    pre_sig = bool(before.iloc[-1]) and not bool(before.iloc[-2]) and not bool(burst.iloc[-1])
+    body_ratio = ((c - o).abs() / rng.where(rng > 0) * 100).fillna(0.0)
+    upper_ratio = ((h - body_top) / rng.where(rng > 0) * 100).fillna(0.0)
+    # المرحلة الأولى: قبل الانفجار بشمعة أو شمعتين
+    under_ceiling = (c < box_hi) & (c >= box_hi * (1 - P_NEAR_TOP / 100))
+    pre_win = price_ok & liq_ok & compressed & under_ceiling & bull & mom_up & (rvol >= P_RVOL_PRE_MIN) & (rvol < P_RVOL_PRE_MAX)
+    # المرحلة الثانية: الشمعة اللي تنفجر فعلياً
+    real_break = (c > box_hi) & (h > box_hi)
+    clean = bull & (body_ratio >= P_MIN_BODY) & (upper_ratio <= P_MAX_WICK)
+    real_vol = (rvol >= P_RVOL_REAL) & (v > v.shift(1).rolling(5).max() * 0.9)
+    burst = price_ok & liq_ok & real_break & clean & real_vol
+    pre_sig = bool(pre_win.iloc[-1]) and not bool(pre_win.iloc[-2]) and not bool(pre_win.iloc[-3])
     brk_sig = bool(burst.iloc[-1]) and not bool(burst.iloc[-2])
+    a = atr(d, P_ATR_LEN)
     i = -1
     vals = {"price": float(c.iloc[i]), "open": float(o.iloc[i]), "box_hi": float(box_hi.iloc[i]), "box_lo": float(box_lo.iloc[i]),
             "width": float(width.iloc[i]), "rvol": float(rvol.iloc[i]), "rsi": float(r.iloc[i]),
-            "stop": float(min(box_lo.iloc[i], l.iloc[i]) - a.iloc[i] * P_SL_MULT),
+            "stop": float(min(box_hi.iloc[i] * 0.99, l.iloc[i]) - a.iloc[i] * P_SL_MULT),
             "bar": int(d.index[i].timestamp())}
     return pre_sig, brk_sig, vals
 def check_pine(yf, state, sym, d1, now):
@@ -965,23 +978,24 @@ def check_pine(yf, state, sym, d1, now):
 def alert_pine_pre(sym, s, news):
     lines = [
         f"💰 السعر: {fp(s['price'])} | RVOL: {s['rvol']:.2f} | RSI: {s['rsi']:.0f}",
-        f"📍 قاع المسار: {fp(s['box_lo'])} (المسار {fp(s['box_lo'])} — {fp(s['box_hi'])} | {s['width']:.1f}%)",
+        f"🧱 السقف: {fp(s['box_hi'])} (التجميع {fp(s['box_lo'])} — {fp(s['box_hi'])} | {s['width']:.1f}%)",
+        "⏳ الانفجار متوقع خلال شمعة أو شمعتين (15m)",
         "",
         news_line(news),
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
     ]
-    send(f"⚠️ قبل الانفجار (من تحت) {sym} (15m) | {fp(s['price'])}", "\n".join(lines), click=chart(sym), priority=4, tags=["warning"])
+    send(f"⏳ قبل الانفجار {sym} (15m) | {fp(s['price'])}", "\n".join(lines), click=chart(sym), priority=4, tags=["hourglass"])
 def alert_pine_brk(sym, s, news):
     p = s["price"]
     lines = [
         f"💰 السعر: {fp(p)} | RVOL: {s['rvol']:.2f}",
-        f"📍 من قاع المسار {fp(s['box_lo'])} (المسار {fp(s['box_lo'])} — {fp(s['box_hi'])})",
-        f"🛑 وقف مقترح (أسفل القاع): {fp(s['stop'])} ({(s['stop'] / p - 1) * 100:.1f}%)",
+        f"🧱 كسر سقف التجميع {fp(s['box_hi'])} (التجميع {fp(s['box_lo'])} — {fp(s['box_hi'])})",
+        f"🛑 وقف مقترح: {fp(s['stop'])} ({(s['stop'] / p - 1) * 100:.1f}%)",
         "",
         news_line(news),
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
     ]
-    send(f"🚀 انفجار من تحت {sym} (15m) | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
+    send(f"🚀 انفجار فعلي {sym} (15m) | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
 def check(yf, state, sym, d1, now):
     if PINE_MODE:
         return check_pine(yf, state, sym, d1, now)
