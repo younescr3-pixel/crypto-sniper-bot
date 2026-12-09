@@ -1257,7 +1257,7 @@ def check_bottom(yf, state, sym, d1, now):
         return 0
     pre_sig, brk_sig, s = r
     n = 0
-    for kind, on in (("bpre", pre_sig), ("bbrk", brk_sig)):
+    for kind, on in (("bbrk", brk_sig),):                    # بدون ⚠️ قبل الانفجار
         if not on:
             continue
         with _lock:
@@ -1273,7 +1273,7 @@ def check_bottom(yf, state, sym, d1, now):
     return n
 def check_pine(yf, state, sym, d1, now):
     if EARLY_MODE:
-        return check_bottom(yf, state, sym, d1, now) + check_early(yf, state, sym, d1, now)
+        return check_bottom(yf, state, sym, d1, now)          # 🚀 تأكيد الانفجار من الدعم/القاع فقط
     if HUNTER_MODE:
         return check_hunter(yf, state, sym, d1, now)
     d1 = d1.dropna(subset=["Close"])
