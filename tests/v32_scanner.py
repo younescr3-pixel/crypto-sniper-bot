@@ -1,0 +1,940 @@
+import json, os, sys, time
+import urllib.parse, urllib.request
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+import pandas as pd
+import numpy as np
+NTFY_TOPIC = os.getenv("NTFY_TOPIC", "YOUNES17")
+# ===== Explosion Scalper WL — نفس إعدادات المؤشر =====
+VOL_X = 2.0          # Vol x
+STOP_ATR = 2.0       # Stop ATR
+RSI_MAX = 92.0       # RSI max
+SQ_BARS = 30         # Squeeze bars
+USE_SQ = True        # Squeeze filter
+MAX_EXT = 3.0        # Max ATR from EMA20
+BAR_MIN = 3          # فريم 3 دقايق (يتبنى من شموع الدقيقة)
+# ===== الأسهم =====
+MIN_PRICE = 0.01
+MAX_PRICE = 5.00
+MAX_START_PRICE = MAX_PRICE
+MAX_MCAP = 500_000_000
+SCAN_EVERY_SEC = 15  # يفحص الشمعة وهي تتكوّن كل 15 ثانية
+MIN_BAR_SEC = 20     # أقل وقت من بداية الشمعة قبل الحكم عليها
+HOT_MINUTES = 90
+BROAD_EVERY_SEC = 60
+HOT_VOL_X = 3.0      # المسح الواسع: حجم الدقيقة 3× المعتاد
+HOT_MOVE = 1.5       # أو طالع 1.5% في آخر 3 دقايق
+# ===== 🚀 بداية الانفجار (الشمعة وهي تتكوّن) =====
+BASE_N = 30          # التجميع = آخر 30 شمعة (90 دقيقة)
+BASE_MAX_W = 25.0    # عرض التجميع 25% أو أقل
+MOVE_VOL_X = 3.0     # حجم الشمعة المتوقع 3× المعتاد
+MOVE_COOLDOWN_MIN = 60
+MOVE_MIN_UP = 2.0     # 🚀 الشمعة طالعة 2% على الأقل من افتتاحها
+BREAK_MIN = 1.0       # 🚀 والسعر فوق قمة التجميع بـ 1% على الأقل
+FLAT_MAX = 1.0        # التجميع عرضي: الاتجاه داخله أقل من 1% (أو ثلث عرضه)
+FALL_MAX = 3.0        # مو بعد نزول: السعر قبل التجميع ما كان أعلى منه بأكثر من 3%
+LONG_BASE_DAYS = 5    # تجميع طويل: السهم قاعد عند نفس المستوى 5 أيام أو أكثر
+# ===== 🧲 تجميع مضارب: سيولة تدخل والسعر ثابت =====
+ABS_WINDOW_MIN = 90   # آخر 90 دقيقة
+ABS_MAX_RANGE = 2.5   # السعر محصور داخل 2.5%
+ABS_BURST_X = 8.0     # دفعة = دقيقة حجمها 8× المعتاد (الوسيط)
+ABS_BURST_DOLLARS = 10_000
+ABS_BAR_RANGE = 0.7   # والدقيقة نفسها ما تحركت أكثر من 0.7%
+ABS_MIN_BURSTS = 3    # 3 دفعات أو أكثر
+ABS_TOTAL_DOLLARS = 50_000
+ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
+ABS_COOLDOWN_MIN = 60
+LONG_BASE_BAND = 10.0 # التجميع العرضي: أعلى وأقل سعر خلال الأيام داخل 10%
+ENABLED = {"move", "spring"}   # التنبيهات الشغّالة (+ الأخبار): 🚀 انفجار بعد تجميع، 🪤 Spring
+DOWNTREND_DAYS = 10   # مو بعد نزول: نشوف آخر 10 أيام
+# ===== 🪤 Spring (نهاية التجميع — وايكوف) =====
+SPRING_GREENS = 3     # 🪤 Spring: 3 شموع خضراء أو أكثر
+SPRING_MAX_REDS = 2   # يسمح بشمعة أو شمعتين حمراء بينها
+SPRING_PRE_BARS = 40  # الساعتين اللي قبل الشموع لازم تكون بنفس المستوى (مو نزول ولا طلوع)
+SPRING_PRE_MAX = 2.0  # كل إغلاقاتها داخل ±2% من مستوى الشموع
+BOX_EXT_UP = 3.0  # بريماركت بدون حجم: لازم الاختراق 3% فوق الصندوق وكل دقيقة فيها صفقات
+BOX_MAX = 3.0; BOX_MIN_BARS = 40; BOX_SMALL = 0.6; BOX_DRY = 0.6; BOX_BREAK_X = 5.0
+SUPPORT_ZONE = 0.33   # الشموع لازم تكون في الثلث السفلي من التجميع = خط الدعم
+SPRING_LEVEL = 1.5    # بنفس المستوى: إغلاقاتها داخل 1.5% من بعض
+SPRING_BREAK = 1.0    # (قديم)
+SPRING_BARS = 3       # ورجع داخل النطاق خلال 3 شموع
+SPRING_VOL_X = 2.0    # بحجم 2× المعتاد
+SPRING_MIN_DOLLARS = 10_000
+SPRING_COOLDOWN_MIN = 120
+DOWNTREND_MAX = 15.0  # إذا السعر أقل من أعلى إغلاق آخر 10 أيام بأكثر من 15% = اتجاه نازل
+WATCH_DAYS = 3       # السهم يبقى في المراقبة بعد 🟡
+WATCH_MIN_DOLLARS = 5_000   # 🟡: الشمعة لازم يتداول فيها 5 آلاف دولار على الأقل
+MOVE_MIN_DOLLARS = 25_000   # 🚀: الشمعة لازم يتداول فيها 25 ألف دولار على الأقل
+MONEY_VOL_X = 5.0           # 💵 سيولة مفاجئة: حجم الشمعة 5× المعتاد
+MONEY_MIN_DOLLARS = 25_000  # و25 ألف دولار على الأقل
+MONEY_COOLDOWN_MIN = 30
+# ===== ⚡ سهم انفجر (معلومة، مو دخول) =====
+BOOM_15M = 15.0             # طالع 15% خلال آخر 15 دقيقة
+BOOM_DAY = 30.0             # أو طالع 30% عن إغلاق أمس
+BOOM_MIN_DOLLARS = 100_000  # وتداول فيه 100 ألف دولار آخر 15 دقيقة
+BOOM_COOLDOWN_MIN = 12 * 60   # مرة وحدة باليوم لكل سهم
+# ===== 📰 الأخبار =====
+NEWS_EVERY_SEC = 60  # يفحص الأخبار كل دقيقة (Benzinga عبر Alpaca، واحتياط ياهو)
+NEWS_MAX_AGE_MIN = 60
+# ===== البريماركت/بعد الإغلاق (ياهو يعطي حجم صفر) =====
+EXT_MIN_MOVE = 2.0   # الشمعة طالعة 2% أو أكثر
+EXT_ACT_BARS = 5     # تداول في 5 من آخر 6 دقايق على الأقل
+EXT_ACT_X = 2.0      # والنشاط ضعف المعتاد
+RUN_MINUTES = 50
+BROAD_MAX_STOCKS = 2500
+BROAD_MIN_AVG_VOL = 20_000
+FAST_EVERY_SEC = 60
+FAST_MIN_CHANGE = 8.0
+UNI_EVERY_SEC = 120
+SCREENS = ["day_gainers", "small_cap_gainers", "most_actives", "aggressive_small_caps"]
+BASE_LIST = ["STAK", "RETO", "WQEY", "QUCY", "VEEA"]
+STATE_FILE = "radar_state.json"
+RIYADH = ZoneInfo("Asia/Riyadh")
+NY = ZoneInfo("America/New_York")
+def log(msg):
+    print(f"[{datetime.now(RIYADH).strftime('%H:%M:%S')}] {msg}", flush=True)
+def send(title, message, click=None, priority=4, tags=None):
+    payload = {"topic": NTFY_TOPIC, "title": title, "message": message,
+               "priority": priority, "tags": tags or ["rotating_light"]}
+    if click:
+        payload["click"] = click
+    req = urllib.request.Request("https://ntfy.sh", data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            log(f"ntfy {r.status}: {title}")
+    except Exception as e:
+        log(f"ntfy error: {e}")
+def fp(p):
+    return f"{p:,.2f}" if p >= 1 else f"{p:.4f}"
+EXCH = {"NMS": "NASDAQ", "NGM": "NASDAQ", "NCM": "NASDAQ", "NAS": "NASDAQ", "NYQ": "NYSE",
+        "ASE": "AMEX", "PCX": "AMEX", "BTS": "CBOE", "OQB": "OTC", "PNK": "OTC"}
+_exch = {}
+def remember(q):
+    ex = EXCH.get(q.get("exchange", ""))
+    if ex and q.get("symbol"):
+        _exch[q["symbol"]] = ex
+def chart(sym):
+    full = f"{_exch[sym]}:{sym}" if sym in _exch else sym
+    return f"https://www.tradingview.com/chart/?symbol={urllib.parse.quote(full)}&interval=3"
+def session(now):
+    et = now.astimezone(NY)
+    if et.weekday() >= 5:
+        return None
+    m = et.hour * 60 + et.minute
+    if 4 * 60 <= m < 9 * 60 + 30:
+        return "بري ماركت"
+    if 9 * 60 + 30 <= m < 16 * 60:
+        return "السوق"
+    if 16 * 60 <= m < 20 * 60:
+        return "بعد الإغلاق"
+    return None
+_cache = {}
+def universe(yf):
+    if _cache.get("uni_t", 0) > time.time() - UNI_EVERY_SEC:
+        return _cache["uni"]
+    syms = set(BASE_LIST)
+    for scr in SCREENS:
+        try:
+            for q in yf.screen(scr, count=100).get("quotes", []):
+                remember(q)
+                sym = q.get("symbol", "")
+                price = q.get("regularMarketPrice") or 0
+                mcap = q.get("marketCap") or 0
+                if mcap > MAX_MCAP:
+                    continue
+                if sym and sym.isalpha() and MIN_PRICE <= price <= MAX_START_PRICE * 1.5:
+                    syms.add(sym)
+        except Exception as e:
+            log(f"screen {scr} failed: {e}")
+    _cache.update(uni_t=time.time(), uni=sorted(syms))
+    return _cache["uni"]
+def broad_list(yf):
+    if _cache.get("broad_t", 0) > time.time() - 6 * 3600 and _cache.get("broad"):
+        return _cache["broad"]
+    syms = []
+    from yfinance import EquityQuery as Q
+    base_q = [Q("eq", ["region", "us"]),
+              Q("btwn", ["intradayprice", MIN_PRICE, MAX_START_PRICE * 1.2]),
+              Q("gt", ["avgdailyvol3m", BROAD_MIN_AVG_VOL])]
+    for q in (Q("and", base_q + [Q("lt", ["intradaymarketcap", MAX_MCAP])]), Q("and", base_q)):
+        try:
+            for offset in range(0, BROAD_MAX_STOCKS, 250):
+                res = yf.screen(q, offset=offset, size=250, sortField="avgdailyvol3m", sortAsc=False)
+                quotes = res.get("quotes", [])
+                for x in quotes:
+                    remember(x)
+                syms += [x["symbol"] for x in quotes if x.get("symbol", "").isalpha()
+                         and (x.get("marketCap") or 0) <= MAX_MCAP]
+                if len(quotes) < 250:
+                    break
+        except Exception as e:
+            log(f"broad list failed: {e}")
+        if syms:
+            break
+    if syms:
+        _cache.update(broad_t=time.time(), broad=sorted(set(syms)))
+        log(f"broad list: {len(_cache['broad'])} stocks")
+    return _cache.get("broad", [])
+def fast_screen(yf, state):
+    if _cache.get("fast_t", 0) > time.time() - FAST_EVERY_SEC:
+        return
+    _cache["fast_t"] = time.time()
+    try:
+        from yfinance import EquityQuery as Q
+        q = Q("and", [Q("eq", ["region", "us"]),
+                      Q("btwn", ["intradayprice", MIN_PRICE, MAX_START_PRICE * 1.5]),
+                      Q("gt", ["percentchange", FAST_MIN_CHANGE]),
+                      Q("gt", ["dayvolume", 50_000])])
+        quotes = yf.screen(q, size=100, sortField="percentchange", sortAsc=False).get("quotes", [])
+    except Exception as e:
+        log(f"fast screen failed: {e}")
+        return
+    added = 0
+    for x in quotes:
+        remember(x)
+        sym = x.get("symbol", "")
+        if sym.isalpha() and (x.get("marketCap") or 0) <= MAX_MCAP:
+            added += sym not in state["hot"]
+            state["hot"][sym] = time.time()
+    if added:
+        log(f"fast screen: {added} new movers")
+def to_arabic(text):
+    key = f"tr_{text}"
+    if key in _cache:
+        return _cache[key]
+    def get(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return json.loads(r.read().decode("utf-8"))
+    def gtx():
+        d = get("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q="
+                + urllib.parse.quote(text))
+        return "".join(p[0] for p in d[0] if p and p[0])
+    def chrome():
+        d = get("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=ar&q="
+                + urllib.parse.quote(text))
+        while isinstance(d, list):
+            d = d[0]
+        return d
+    def mymemory():
+        return get("https://api.mymemory.translated.net/get?langpair=en|ar&q="
+                   + urllib.parse.quote(text[:450]))["responseData"]["translatedText"]
+    for fn in (gtx, chrome, gtx, mymemory):
+        try:
+            out = (fn() or "").strip()
+            if any("\u0600" <= ch <= "\u06ff" for ch in out):
+                _cache[key] = out
+                return out
+        except Exception as e:
+            log(f"translate {fn.__name__} failed: {e}")
+        time.sleep(0.5)
+    return text
+ALPACA_KEY = os.getenv("ALPACA_KEY", "")
+ALPACA_SECRET = os.getenv("ALPACA_SECRET", "")
+def alpaca_news(symbols, minutes, limit=50):
+    """أخبار Benzinga من Alpaca: [(sym_list, headline, ts)]"""
+    if not ALPACA_KEY or not symbols:
+        return None
+    try:
+        start = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        q = urllib.parse.urlencode({"symbols": ",".join(symbols), "start": start, "limit": limit, "sort": "desc"})
+        req = urllib.request.Request("https://data.alpaca.markets/v1beta1/news?" + q,
+                                     headers={"APCA-API-KEY-ID": ALPACA_KEY, "APCA-API-SECRET-KEY": ALPACA_SECRET})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        out = []
+        for n in d.get("news", []):
+            ts = datetime.fromisoformat(n["created_at"].replace("Z", "+00:00")).timestamp()
+            out.append((n.get("symbols") or [], n.get("headline", ""), ts))
+        return out
+    except Exception as e:
+        log(f"alpaca news failed: {e}")
+        return None
+def latest_news(yf, sym):
+    items = alpaca_news([sym], 24 * 60, limit=1)
+    if items:
+        _, title, ts = items[0]
+        if title:
+            return to_arabic(title), (time.time() - ts) / 60
+    return yahoo_news(yf, sym)
+def yahoo_news(yf, sym):
+    try:
+        best = None
+        for it in yf.Ticker(sym).news or []:
+            c = it.get("content", it)
+            title = c.get("title") or it.get("title")
+            ts = None
+            if c.get("pubDate"):
+                ts = datetime.fromisoformat(c["pubDate"].replace("Z", "+00:00")).timestamp()
+            elif it.get("providerPublishTime"):
+                ts = float(it["providerPublishTime"])
+            if title and ts and (best is None or ts > best[1]):
+                best = (title, ts)
+        if best and time.time() - best[1] <= 24 * 3600:
+            return to_arabic(best[0]), (time.time() - best[1]) / 60
+    except Exception as e:
+        log(f"news {sym} failed: {e}")
+    return None
+def news_items(yf, sym):
+    out = []
+    try:
+        for it in yf.Ticker(sym).news or []:
+            c = it.get("content", it)
+            title = c.get("title") or it.get("title")
+            ts = None
+            if c.get("pubDate"):
+                ts = datetime.fromisoformat(c["pubDate"].replace("Z", "+00:00")).timestamp()
+            elif it.get("providerPublishTime"):
+                ts = float(it["providerPublishTime"])
+            if title and ts:
+                out.append((title, ts))
+    except Exception as e:
+        log(f"news {sym} failed: {e}")
+    return sorted(out, key=lambda x: -x[1])
+def news_loop(yf, state, stop_at):
+    while time.time() < stop_at:
+        t0 = time.time()
+        with _lock:
+            watch = set(state["watch"])
+            syms = list(dict.fromkeys(list(state["watch"]) + list(state["hot"])))[:200]
+        found = []                                   # (sym, title, ts)
+        if ALPACA_KEY:
+            for i in range(0, len(syms), 50):
+                items = alpaca_news(syms[i:i + 50], NEWS_MAX_AGE_MIN)
+                if items is None:
+                    found = None
+                    break
+                for ss, title, ts in items:
+                    for sym in ss:
+                        if sym in syms[i:i + 50]:
+                            found.append((sym, title, ts))
+        if not ALPACA_KEY or found is None:          # احتياط: أخبار ياهو
+            found = []
+            for sym in syms[:80]:
+                for title, ts in news_items(yf, sym):
+                    if (time.time() - ts) / 60 > NEWS_MAX_AGE_MIN:
+                        break
+                    found.append((sym, title, ts))
+        sent = 0
+        for sym, title, ts in found:
+            age = (time.time() - ts) / 60
+            if age > NEWS_MAX_AGE_MIN or not title:
+                continue
+            key = f"{sym}|{title}"
+            with _lock:
+                if key in state["news_seen"]:
+                    continue
+                state["news_seen"][key] = time.time()
+            find_exchange(yf, sym)
+            lines = [
+                f"📰 {to_arabic(title)}",
+                "",
+                f"🕒 نزل قبل {age:.0f} دقيقة" + (" — 👀 السهم في قائمة المراقبة" if sym in watch else ""),
+                f"⏰ {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+            ]
+            send(f"📰 خبر جديد — {sym}", "\n".join(lines), click=chart(sym), priority=4, tags=["newspaper"])
+            sent += 1
+        with _lock:
+            for k, t in list(state["news_seen"].items()):
+                if time.time() - t > 2 * 86400:
+                    del state["news_seen"][k]
+        if sent:
+            log(f"📰 {sent} خبر جديد")
+        time.sleep(max(10, NEWS_EVERY_SEC - (time.time() - t0)))
+def news_line(news):
+    if not news:
+        return "📰 بدون خبر"
+    age = f"قبل {news[1]:.0f} دقيقة" if news[1] < 120 else f"قبل {news[1] / 60:.0f} ساعة"
+    return f"📰 خبر {age}: {news[0][:150]}"
+def session_name():
+    return session(datetime.now(timezone.utc)) or ""
+def find_exchange(yf, sym):
+    if sym in _exch:
+        return
+    try:
+        remember({"symbol": sym, "exchange": yf.Ticker(sym).fast_info.get("exchange", "")})
+    except Exception:
+        pass
+def rma(x, n):
+    return x.ewm(alpha=1 / n, adjust=False).mean()
+def atr(d, n):
+    pc = d["Close"].shift()
+    tr = pd.concat([d["High"] - d["Low"], (d["High"] - pc).abs(), (d["Low"] - pc).abs()], axis=1).max(axis=1)
+    tr.iloc[0] = d["High"].iloc[0] - d["Low"].iloc[0]
+    return rma(tr, n)
+def rsi(c, n=14):
+    ch = c.diff()
+    up, dn = rma(ch.clip(lower=0), n), rma((-ch).clip(lower=0), n)
+    return 100 - 100 / (1 + up / dn.replace(0, 1e-12))
+def bars_since(cond):
+    out, last = [], None
+    for i, v in enumerate(cond.values):
+        if v:
+            last = i
+        out.append(i - last if last is not None else 999)
+    return pd.Series(out, index=cond.index)
+def to_bars(d1):
+    d1 = d1.dropna(subset=["Open", "High", "Low", "Close"])
+    d1.index = d1.index.tz_convert("UTC")
+    return d1, d1.resample(f"{BAR_MIN}min", label="left", closed="left").agg(
+        {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+def pine_signals(d):
+    o, h, l, c = d["Open"], d["High"], d["Low"], d["Close"]
+    v = d["Volume"].fillna(0)
+    a = atr(d, 14)
+    e9 = c.ewm(span=9, adjust=False).mean()
+    e20 = c.ewm(span=20, adjust=False).mean()
+    e50 = c.ewm(span=50, adjust=False).mean()
+    r = rsi(c)
+    va = v.rolling(20).mean()
+    rg = (h - l).clip(lower=1e-4)
+    bw = 2 * c.rolling(20).std(ddof=0)
+    sqb = bars_since(bw < 1.5 * atr(d, 20))
+    hh = h.rolling(20).max().shift()
+    pa = a.shift().fillna(0)
+    pe20 = e20.shift().fillna(0)
+    en = ((c > hh) & (v > va * VOL_X) & (rg > pa * 1.3) & ((c - l) / rg >= 0.7) & (c > e50) & (e20 > e50)
+          & ((o - pe20) <= MAX_EXT * pa) & (r > 55) & (r < RSI_MAX)
+          & ((sqb <= SQ_BARS) if USE_SQ else True)).fillna(False)
+    uw = h - pd.concat([o, c], axis=1).max(axis=1)
+    ds = (((uw >= rg / 2) & (v > va * 1.5)).astype(int) + ((c < o) & (v > va * VOL_X)).astype(int)
+          + ((r.shift() > 75) & (r < r.shift())).astype(int) + (c < e9).astype(int))
+    p, tr, ep, rk, hit, L = False, None, None, None, 0, False
+    for i in range(len(d)):
+        L = False
+        if p:
+            if h.iloc[i] >= ep + 2 * rk:
+                hit = 2
+            elif h.iloc[i] >= ep + rk and hit < 1:
+                hit = 1
+            if hit > 0:
+                tr = max(tr, ep)
+            if c.iloc[i] < tr or c.iloc[i] < e20.iloc[i] or ds.iloc[i] >= 2:
+                p = False
+            else:
+                tr = max(tr, h.iloc[i] - a.iloc[i] * STOP_ATR)
+        elif en.iloc[i]:
+            L = True
+            p, hit = True, 0
+            ep, rk = float(c.iloc[i]), float(a.iloc[i]) * STOP_ATR
+            tr = ep - rk
+    return L, float(r.iloc[-1]), float(v.iloc[-1] / va.iloc[-1]) if va.iloc[-1] > 0 else 0.0
+def analyze(d1, now):
+    d1, d = to_bars(d1)
+    if len(d) < 60 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=2):
+        return []
+    out = []
+    # 🧲 تجميع مضارب
+    win = d1[d1.index > d1.index[-1] - pd.Timedelta(minutes=ABS_WINDOW_MIN)]
+    if len(win) >= 20:
+        w_hi, w_lo = float(win["High"].max()), float(win["Low"].min())
+        vol = win["Volume"].fillna(0)
+        med = float(vol[vol > 0].median()) if (vol > 0).any() else 0
+        if w_lo > 0 and med > 0 and (w_hi / w_lo - 1) * 100 <= ABS_MAX_RANGE:
+            bar_rg = (win["High"] / win["Low"] - 1) * 100
+            dol = win["Close"] * vol
+            burst = (vol >= med * ABS_BURST_X) & (dol >= ABS_BURST_DOLLARS) & (bar_rg <= ABS_BAR_RANGE)
+            nb = int(burst.sum())
+            if nb >= ABS_MIN_BURSTS:
+                last_b = win.index[burst.values][-1]
+                tot = float(dol[burst].sum())
+                c_now = float(win["Close"].iloc[-1])
+                if (tot >= ABS_TOTAL_DOLLARS and (d1.index[-1] - last_b).total_seconds() <= ABS_LAST_MIN * 60
+                        and MIN_PRICE <= c_now < MAX_PRICE):
+                    out.append(("absorb", {"price": c_now, "lo": w_lo, "hi": w_hi, "n": nb, "dollars": tot,
+                                           "ago": int((d1.index[-1] - last_b).total_seconds() / 60),
+                                           "mx": float((vol[burst] / med).max()), "bar": 0}))
+    # ⚡ سهم انفجر
+    c_now = float(d1["Close"].iloc[-1])
+    last15 = d1[d1.index > d1.index[-1] - pd.Timedelta(minutes=15)]
+    lo15 = float(last15["Low"].min())
+    mv15 = (c_now / lo15 - 1) * 100 if lo15 > 0 else 0
+    ny_dates = d1.index.tz_convert(NY).date
+    prev = d1[ny_dates < now.astimezone(NY).date()]
+    prev_close = float(prev["Close"].iloc[-1]) if len(prev) else 0
+    chg = (c_now / prev_close - 1) * 100 if prev_close > 0 else 0
+    dollars15 = float((last15["Close"] * last15["Volume"].fillna(0)).sum())
+    active = dollars15 >= BOOM_MIN_DOLLARS or (dollars15 == 0 and len(last15) >= 10)
+    if (mv15 >= BOOM_15M or chg >= BOOM_DAY) and active and MIN_PRICE <= c_now < MAX_PRICE:
+        out.append(("boom", {"price": c_now, "mv15": mv15, "chg": chg, "lo15": lo15,
+                             "hi": float(d1["High"][ny_dates == now.astimezone(NY).date()].max()),
+                             "dollars": dollars15, "bar": 0}))
+    bar_start = d.index[-1].to_pydatetime()
+    elapsed = (now - bar_start).total_seconds()
+    live = elapsed < BAR_MIN * 60
+    closed = d.iloc[:-1] if live else d
+    # 🟡 إشارة المؤشر على آخر شمعة مسكّرة
+    if len(closed) >= 60 and (now - closed.index[-1].to_pydatetime()).total_seconds() <= BAR_MIN * 60 * 2:
+        L, r_last, vx = pine_signals(closed)
+        c_last = float(closed["Close"].iloc[-1])
+        dollars = c_last * float(closed["Volume"].iloc[-1])
+        if L and MIN_PRICE <= c_last < MAX_PRICE and dollars >= WATCH_MIN_DOLLARS:
+            base = closed.iloc[-1 - BASE_N:-1]
+            out.append(("watch", {"price": c_last, "lo": float(base["Low"].min()), "hi": float(base["High"].max()),
+                                  "rsi": r_last, "volx": vx, "bar": int(closed.index[-1].timestamp())}))
+    # 🪤 Spring: شموع خضراء ورا بعض بنفس المستوى (الشموع المسكّرة)
+    closed_bars = d.iloc[:-1] if (now - d.index[-1].to_pydatetime()).total_seconds() < BAR_MIN * 60 else d
+    if len(closed_bars) >= 10:
+        k, greens, reds, cmx, cmn = 0, 0, 0, 0.0, float("inf")
+        for i in range(len(closed_bars) - 1, -1, -1):
+            r = closed_bars.iloc[i]
+            c_, o_ = float(r["Close"]), float(r["Open"])
+            nmx, nmn = max(cmx, c_), min(cmn, c_)
+            if nmn <= 0 or (nmx / nmn - 1) * 100 > SPRING_LEVEL:
+                break                                   # طلع عن نفس المستوى
+            if c_ < o_:
+                if reds + 1 > SPRING_MAX_REDS:
+                    break
+                reds += 1
+            elif c_ > o_:
+                greens += 1
+            k, cmx, cmn = k + 1, nmx, nmn
+        if greens >= SPRING_GREENS:
+            g_bars = closed_bars.iloc[-k:]
+            cmax, cmin = float(g_bars["Close"].max()), float(g_bars["Close"].min())
+            dollars = float((g_bars["Close"] * g_bars["Volume"].fillna(0)).sum())
+            c_now = float(closed_bars["Close"].iloc[-1])
+            pre = closed_bars.iloc[max(0, len(closed_bars) - k - SPRING_PRE_BARS):len(closed_bars) - k]
+            lvl = float(g_bars["Close"].mean())
+            pre_dev = (max(abs(float(pre["Close"].max()) / lvl - 1), abs(float(pre["Close"].min()) / lvl - 1)) * 100
+                       if len(pre) >= 10 and lvl > 0 else 99)
+            if (cmin > 0 and (cmax / cmin - 1) * 100 <= SPRING_LEVEL and dollars >= SPRING_MIN_DOLLARS
+                    and pre_dev <= SPRING_PRE_MAX
+                    and MIN_PRICE <= c_now < MAX_PRICE):
+                out.append(("spring", {"price": c_now, "greens": greens, "reds": reds, "g_lo": float(g_bars["Low"].min()),
+                                       "g_hi": float(g_bars["High"].max()),
+                                       "dollars": dollars, "mid": c_now, "flat": True,
+                                       "bar": int(closed_bars.index[-1].timestamp())}))
+    # 🚀 الشمعة الحالية وهي تتكوّن
+    if live and elapsed >= MIN_BAR_SEC:
+        base = d.iloc[-1 - BASE_N:-1]
+        b_hi, b_lo = float(base["High"].max()), float(base["Low"].min())
+        width = (b_hi / b_lo - 1) * 100 if b_lo > 0 else 999
+        cl = base["Close"].values.astype(float)
+        x = np.arange(len(cl))
+        slope = np.polyfit(x, cl, 1)[0] if len(cl) > 2 else 0.0
+        trend = slope * (len(cl) - 1) / max(cl.mean(), 1e-9) * 100          # الاتجاه داخل التجميع %
+        before = d.iloc[max(0, len(d) - 1 - 2 * BASE_N):-1 - BASE_N]
+        fell = ((float(before["Close"].mean()) / float(cl.mean()) - 1) * 100) if len(before) >= 5 else 0.0
+        sideways = abs(trend) <= max(FLAT_MAX, width / 3) and fell <= max(FALL_MAX, width)
+        lv = d.iloc[-1]
+        o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
+        # 📦 صندوق التجميع: نرجع من الشمعة اللي قبل الحالية طالما السعر داخل 3%
+        bx_hi, bx_lo, nbx = 0.0, float("inf"), 0
+        for i in range(len(d) - 2, -1, -1):
+            hh_, ll_ = max(bx_hi, float(d["High"].iloc[i])), min(bx_lo, float(d["Low"].iloc[i]))
+            if ll_ <= 0 or (hh_ / ll_ - 1) * 100 > BOX_MAX:
+                break
+            bx_hi, bx_lo, nbx = hh_, ll_, nbx + 1
+        box = {"ok": False}
+        if nbx >= BOX_MIN_BARS:
+            bxd = d.iloc[len(d) - 1 - nbx:len(d) - 1]
+            prv = d.iloc[max(0, len(d) - 1 - 2 * nbx):len(d) - 1 - nbx]
+            bv = float(bxd["Volume"].mean())
+            pv_ = float(prv["Volume"].mean()) if len(prv) >= 5 else 0.0
+            avg_rg = float((bxd["High"] - bxd["Low"]).mean())
+            small = avg_rg <= (bx_hi - bx_lo) * BOX_SMALL + 1e-9
+            dry = pv_ <= 0 or bv <= pv_ * BOX_DRY
+            box = {"ok": small and dry, "hi": bx_hi, "lo": bx_lo, "n": nbx, "bv": bv}
+        box["act"] = int((d1.index >= d.index[-1]).sum())
+        bb = box_break(d, now, box)
+        if bb:
+            out.append(("move", bb))
+        vol = d["Volume"].iloc[:-1]
+        ref = float(vol.iloc[-20:].mean())
+        if ref <= 0:                     # ياهو يعطي حجم صفر في البريماركت: نقارن بآخر شموع فيها حجم
+            nz = vol[vol > 0].iloc[-100:]
+            ref = float(nz.mean()) if len(nz) else 0
+        pa = float(atr(d.iloc[:-1], 14).iloc[-1])
+        rg = max(h - l, 1e-4)
+        pv = v * BAR_MIN * 60 / elapsed
+        shape_ok = (b_lo > 0 and c >= b_hi * (1 + BREAK_MIN / 100)
+                    and (c / o - 1) * 100 >= MOVE_MIN_UP and rg > pa * 1.3 and (c - l) / rg >= 0.7
+                    and MIN_PRICE <= c < MAX_PRICE)
+        vol_ok = ref > 0 and v > 0 and pv >= ref * MOVE_VOL_X and pv * c >= MOVE_MIN_DOLLARS
+        ext_ok = False
+        act = 0
+        if shape_ok and not vol_ok and v == 0:
+            # بريماركت/بعد الإغلاق: ياهو ما يعطي حجم، نقيس نشاط التداول (عدد الدقايق اللي فيها صفقات)
+            t_end = d1.index[-1]
+            act = int((d1.index > t_end - pd.Timedelta(minutes=6)).sum())
+            base_mins = d1[(d1.index >= base.index[0]) & (d1.index < d.index[-1])]
+            act_base = len(base_mins) / max(len(base) * BAR_MIN / 6, 1)
+            ext_ok = (act >= EXT_ACT_BARS and act >= act_base * EXT_ACT_X and (c / o - 1) * 100 >= EXT_MIN_MOVE)
+        money_ok = (b_lo > 0 and c > o and c <= b_hi and ref > 0
+                    and v > 0 and pv >= ref * MONEY_VOL_X and pv * c >= MONEY_MIN_DOLLARS and MIN_PRICE <= c < MAX_PRICE)
+        if money_ok:
+            out.append(("money", {"price": c, "hi": b_hi, "lo": b_lo, "volx": pv / ref, "dollars": pv * c,
+                                  "flat": sideways and width <= BASE_MAX_W, "mid": float(cl.mean()),
+                                  "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
+        if shape_ok and (vol_ok or ext_ok) and not bb:
+            stop = b_lo * 0.99
+            risk = c - stop
+            today = d1[d1.index.tz_convert(NY).date == now.astimezone(NY).date()]
+            pre = today[today.index < d.index[-1]]
+            out.append(("move", {"price": c, "open": o, "hi": b_hi, "lo": b_lo, "stop": stop,
+                                 "pre_hi": float(pre["High"].max()) if len(pre) else 0.0, "o_live": o,
+                                 "flat": sideways and width <= BASE_MAX_W, "mid": float(cl.mean()),
+                                 "t1": c + risk, "t2": c + 2 * risk, "t3": c + 3 * risk,
+                                 "volx": pv / ref if vol_ok else 0, "act": act, "ext": not vol_ok,
+                                 "sec": int(elapsed), "bar": int(bar_start.timestamp())}))
+    return out
+def box_break(d, now, box):
+    """🚀 أول شمعة خضراء تطلع فوق صندوق التجميع بسيولة ضخمة"""
+    if not box.get("ok"):
+        return None
+    lv = d.iloc[-1]
+    o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
+    elapsed = (now - d.index[-1].to_pydatetime()).total_seconds()
+    if elapsed < MIN_BAR_SEC or elapsed >= BAR_MIN * 60:
+        return None
+    pv = v * BAR_MIN * 60 / elapsed
+    rg = max(h - l, 1e-6)
+    shape = c > o and (c - l) / rg >= 0.6 and MIN_PRICE <= c < MAX_PRICE
+    vol_ok = box["bv"] > 0 and v > 0 and pv >= box["bv"] * BOX_BREAK_X and pv * c >= MOVE_MIN_DOLLARS
+    # ياهو ما يعطي حجم البريماركت/بعد الإغلاق: نعتمد على قوة الاختراق ونشاط الصفقات
+    ext = (v <= 0 and c > box["hi"] * (1 + BOX_EXT_UP / 100) and (c / o - 1) * 100 >= BOX_EXT_UP
+           and box.get("act", 0) >= int(elapsed // 60) + 1)
+    if shape and c > box["hi"] * 1.005 and (vol_ok or ext):
+        stop = box["lo"] * 0.99
+        risk = c - stop
+        return {"price": c, "open": o, "hi": box["hi"], "lo": box["lo"], "stop": stop, "box_n": box["n"],
+                "t1": c + risk, "t2": c + 2 * risk, "t3": c + 3 * risk,
+                "volx": pv / box["bv"] if vol_ok else 0, "act": box.get("act", 0), "ext": not vol_ok,
+                "sec": int(elapsed), "bar": int(d.index[-1].timestamp()), "box": True, "flat": True,
+                "mid": (box["hi"] + box["lo"]) / 2}
+    return None
+def alert_watch(sym, s, news):
+    lines = [
+        f"📦 التجميع: {fp(s['lo'])} — {fp(s['hi'])}",
+        f"💰 السعر: {fp(s['price'])}",
+        f"📊 الحجم {s['volx']:.1f}× | RSI {s['rsi']:.0f}",
+        news_line(news),
+        "",
+        "👀 مو دخول — إذا بدأ الانفجار يجيك 🚀",
+    ]
+    send(f"🟡 انتبه {sym} — سيولة دخلت التجميع", "\n".join(lines), click=chart(sym), priority=4, tags=["eyes"])
+def alert_spring(sym, s, news):
+    p = s["price"]
+    pct = lambda x: (x / p - 1) * 100
+    lines = [
+        base_span(s),
+        f"🟩 {s['greens']} شموع خضراء بنفس المستوى" + (f" (وبينها {s['reds']} حمراء)" if s.get("reds") else " ورا بعض")
+        + f" — ~{s['dollars'] / 1000:.0f} ألف دولار",
+        f"💰 الدخول: {fp(p)}",
+        f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
+        f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
+        f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%)",
+        news_line(news),
+        "",
+        "👀 نهاية التجميع (Spring) — إذا كسر القمة يجيك 🚀",
+    ]
+    send(f"🪤 Spring — {sym} نهاية التجميع | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["mouse_trap"])
+def alert_absorb(sym, s, news):
+    lines = [
+        f"🧲 السعر ثابت بين {fp(s['lo'])} و {fp(s['hi'])} — وسيولة تدخل بدون ما يتحرك",
+        f"💵 {s['n']} دفعات شراء كبيرة آخر 90 دقيقة (~{s['dollars'] / 1000:.0f} ألف دولار، أكبرها {s['mx']:.0f}× المعتاد)",
+        f"🕒 آخر دفعة قبل {s['ago']} دقيقة",
+        f"💰 السعر: {fp(s['price'])}",
+        news_line(news),
+        "",
+        "👀 مضارب يجمّع — السهم جاهز ينفجر. إذا انطلق يجيك 🚀",
+    ]
+    send(f"🧲 تجميع مضارب — {sym}", "\n".join(lines), click=chart(sym), priority=4, tags=["magnet"])
+def alert_boom(sym, s, news):
+    lines = [
+        f"📈 {s['mv15']:+.0f}% خلال 15 دقيقة (من {fp(s['lo15'])})" + (f" | {s['chg']:+.0f}% عن إغلاق أمس" if s['chg'] else ""),
+        f"💰 السعر: {fp(s['price'])} | أعلى اليوم: {fp(s['hi'])}",
+        (f"💵 تداول آخر 15 دقيقة: ~{s['dollars'] / 1000:.0f} ألف دولار" if s['dollars'] else "💵 ⚠️ بدون حجم (بريماركت)"),
+        news_line(news),
+        "",
+        "⚠️ مو دخول — السهم طار. انتظر تجميع جديد (يجيك 🟡 أو 🚀)",
+    ]
+    send(f"⚡ انفجر — {sym}", "\n".join(lines), click=chart(sym), priority=3, tags=["zap"])
+def alert_money(sym, s, news):
+    lines = [
+        f"💵 حجم الشمعة {s['volx']:.1f}× المعتاد (~{s['dollars'] / 1000:.0f} ألف دولار متوقع للشمعة) — شمعة خضراء",
+        base_span(s),
+        f"📦 التجميع: {fp(s['lo'])} — {fp(s['hi'])}",
+        f"💰 السعر: {fp(s['price'])} (ما كسر قمة التجميع للحين)",
+        news_line(news),
+        "",
+        "👀 مضارب يجمّع؟ إذا كسر القمة يجيك 🚀",
+    ]
+    send(f"💵 سيولة مفاجئة — {sym}", "\n".join(lines), click=chart(sym), priority=4, tags=["moneybag"])
+def alert_move(sym, s, news):
+    p = s["price"]
+    pct = lambda x: (x / p - 1) * 100
+    lines = [
+        f"💰 الدخول: {fp(p)} (الشمعة فتحت {fp(s['open'])} — لها {s['sec']} ثانية)",
+        (f"📦 صندوق تجميع عرضي {s['box_n'] * BAR_MIN / 60:.1f} ساعة بين {fp(s['lo'])} و {fp(s['hi'])} — شموع صغيرة وسيولة جافة"
+         if s.get("box") else base_span(s)),
+        ((f"💥 أول شمعة خضراء تخترق الصندوق بسيولة ضخمة {s['volx']:.0f}× حجم التجميع" if not s.get("ext") else
+          f"💥 أول شمعة خضراء تخترق الصندوق بقوة ({(s['price'] / s['hi'] - 1) * 100:+.1f}%)") if s.get("box") else
+         f"🟩 شمعة خضراء كبيرة تجاوزت مستوى الـ Spring ({fp(s['sp_hi'])}) بسيولة" if s.get("from_spring")
+         else f"🧱 كسر قمة التجميع {fp(s['hi'])} (التجميع {fp(s['lo'])} — {fp(s['hi'])})"),
+        f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
+        f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
+        f"🥉 هدف 3: {fp(s['t3'])} ({pct(s['t3']):+.1f}%)",
+        f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) " + ("تحت شموع الـ Spring" if s.get("from_spring") else "تحت الصندوق" if s.get("box") else "تحت التجميع"),
+        (f"📊 الحجم {s['volx']:.1f}× المعتاد" if not s.get("ext") else
+         f"⚡ تداول نشط ({s['act']} من آخر 6 دقايق) — ⚠️ بدون تأكيد حجم (ياهو ما يعطي حجم البريماركت)"),
+        "",
+        news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]
+    send(f"🚀 دخول {sym} — بداية انفجار | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
+import threading
+_lock = threading.Lock()
+def get_frame(data, sym, n):
+    if isinstance(data.columns, pd.MultiIndex):
+        if sym not in data.columns.get_level_values(0):
+            return None
+        return data[sym]
+    return data if n == 1 else None
+def long_base_days(yf, sym, mid):
+    """كم يوم السهم قاعد يجمّع عند هذا المستوى (من الشارت اليومي، لين 6 شهور)"""
+    key = f"daily_{sym}_{datetime.now(NY).date()}"
+    if key not in _cache:
+        try:
+            d = yf.Ticker(sym).history(period="6mo", interval="1d", auto_adjust=False)
+            d.index = d.index.tz_convert(NY) if d.index.tz is not None else d.index
+            _cache[key] = d[[x.date() < datetime.now(NY).date() for x in d.index]]
+        except Exception as e:
+            log(f"daily {sym} failed: {e}")
+            _cache[key] = None
+    d = _cache[key]
+    if d is None or d.empty or mid <= 0:
+        return 0
+    n = 0
+    for _, r in d.iloc[::-1].iterrows():
+        if (abs(float(r["Close"]) / mid - 1) * 100 <= LONG_BASE_BAND and float(r["High"]) <= mid * (1 + 2 * LONG_BASE_BAND / 100)
+                and float(r["Low"]) >= mid * (1 - 2 * LONG_BASE_BAND / 100)):
+            n += 1
+        else:
+            break
+    return n
+def daily_base(yf, sym):
+    """التجميع العرضي بالأيام: (عدد الأيام، قمة النطاق، قاع النطاق) — من أمس ورا"""
+    long_base_days(yf, sym, 1.0)
+    d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
+    if d is None or d.empty:
+        return 0, 0.0, 0.0
+    hi, lo, n = 0.0, float("inf"), 0
+    for _, r in d.iloc[::-1].iterrows():
+        h, l = max(hi, float(r["High"])), min(lo, float(r["Low"]))
+        if l <= 0 or (h / l - 1) * 100 > LONG_BASE_BAND:
+            break
+        hi, lo, n = h, l, n + 1
+    return n, hi, (lo if n else 0.0)
+def daily_drop(yf, sym, mid):
+    """كم % السعر تحت أعلى إغلاق في آخر 10 أيام (موجب = نزول)"""
+    long_base_days(yf, sym, mid)
+    d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
+    if d is None or d.empty or mid <= 0:
+        return 0.0
+    mx = float(d["Close"].iloc[-DOWNTREND_DAYS:].max())
+    return (1 - mid / mx) * 100 if mx > 0 else 0.0
+def base_span(s):
+    days = s.get("days", 0)
+    w = (s["hi"] / s["lo"] - 1) * 100 if s.get("lo") else 0
+    span = f"{days // 21} شهر تقريباً ({days} يوم تداول)" if days >= 22 else f"{days} أيام"
+    return f"📦 تجميع عرضي {span} بين {fp(s['lo'])} و {fp(s['hi'])} ({w:.0f}%)"
+def check(yf, state, sym, d1, now):
+    n = 0
+    for kind, s in analyze(d1, now):
+        if kind not in ENABLED:
+            continue
+        if kind in ("move", "money", "absorb", "watch", "spring"):
+            mid = s.get("mid", s["price"])
+            s["days"] = long_base_days(yf, sym, mid)
+            if kind == "move" and s.get("box"):
+                pass                          # 📦 اختراق صندوق التجميع — مقبول بدون شرط الأيام
+            elif kind in ("move", "spring"):
+                days, d_hi, d_lo = daily_base(yf, sym)
+                if days < LONG_BASE_DAYS:
+                    continue                  # لازم تجميع عرضي مستقيم لأيام أو أسابيع
+                s["days"], s["hi"], s["lo"] = days, d_hi, d_lo
+                p = s["price"]
+                if kind == "move":
+                    sp = state["spring_lvl"].get(sym)
+                    from_spring = bool(sp and time.time() - sp["t"] < 24 * 3600 and p >= sp["hi"] * (1 + BREAK_MIN / 100))
+                    above_base = (p >= d_hi * (1 + BREAK_MIN / 100) and s.get("pre_hi", 0) <= d_hi * (1 + BREAK_MIN / 100))
+                    if not (from_spring or above_base):
+                        continue
+                    s["from_spring"] = bool(from_spring and not above_base)
+                    if s["from_spring"]:
+                        s["sp_hi"] = sp["hi"]
+                    if sp:
+                        with _lock:
+                            state["spring_lvl"].pop(sym, None)      # مستوى الـ Spring استُخدم
+                    s["stop"] = (min(sp["lo"], p * 0.97) if s["from_spring"] else d_lo) * 0.99
+                    risk = p - s["stop"]
+                    s["t1"], s["t2"], s["t3"] = p + risk, p + 2 * risk, p + 3 * risk
+                else:
+                    # الشموع الخضراء لازم تكون على خط الدعم (أسفل التجميع العرضي)
+                    if p > d_hi * (1 + BREAK_MIN / 100) or p < d_lo * 0.99:
+                        continue
+                    if s["g_lo"] > d_lo + (d_hi - d_lo) * SUPPORT_ZONE:
+                        continue
+                    s["stop"] = min(s["g_lo"], d_lo) * 0.99
+                    with _lock:
+                        state["spring_lvl"][sym] = {"hi": s["g_hi"], "lo": s["g_lo"], "t": time.time()}
+                    risk = max(p - s["stop"], p * 0.01)
+                    s["t1"], s["t2"] = max(d_hi, p + risk), max(d_hi, p) + risk
+            if s["days"] < LONG_BASE_DAYS and daily_drop(yf, sym, mid) > DOWNTREND_MAX:
+                continue                      # جاي من نزول (مو تجميع عرضي) — نتجاهله
+        with _lock:
+            if kind == "move":
+                if time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
+                    continue
+                state["moves"][sym] = time.time()
+            elif kind == "spring":
+                if time.time() - state["spring"].get(sym, 0) < SPRING_COOLDOWN_MIN * 60:
+                    continue
+                state["spring"][sym] = time.time()
+                state["watch"][sym] = time.time()
+            elif kind == "absorb":
+                if time.time() - state["absorb"].get(sym, 0) < ABS_COOLDOWN_MIN * 60:
+                    continue
+                state["absorb"][sym] = time.time()
+                state["watch"][sym] = time.time()
+            elif kind == "boom":
+                if time.time() - state["boom"].get(sym, 0) < BOOM_COOLDOWN_MIN * 60:
+                    continue
+                state["boom"][sym] = time.time()
+                state["watch"][sym] = time.time()
+            elif kind == "money":
+                if (time.time() - state["money"].get(sym, 0) < MONEY_COOLDOWN_MIN * 60
+                        or time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60):
+                    continue
+                state["money"][sym] = time.time()
+                state["watch"][sym] = time.time()
+            else:
+                if state["sent"].get(sym) == s["bar"] or time.time() - state["moves"].get(sym, 0) < MOVE_COOLDOWN_MIN * 60:
+                    continue
+                state["sent"][sym] = s["bar"]
+                state["watch"][sym] = time.time()
+        find_exchange(yf, sym)
+        news = latest_news(yf, sym)
+        {"move": alert_move, "money": alert_money, "watch": alert_watch, "boom": alert_boom,
+         "absorb": alert_absorb, "spring": alert_spring}[kind](sym, s, news)
+        n += 1
+    return n
+def broad_loop(yf, state, stop_at):
+    while time.time() < stop_at:
+        t0 = time.time()
+        syms = broad_list(yf)
+        added = 0
+        for i in range(0, len(syms), 300):
+            chunk = syms[i:i + 300]
+            try:
+                data = yf.download(chunk, period="1d", interval="1m", group_by="ticker",
+                                   threads=True, progress=False, auto_adjust=False, prepost=True)
+            except Exception as e:
+                log(f"broad chunk failed: {e}")
+                continue
+            for sym in chunk:
+                try:
+                    d = get_frame(data, sym, len(chunk))
+                    if d is None:
+                        continue
+                    d = d.dropna(subset=["Close"])
+                    if len(d) < 25:
+                        continue
+                    v, c = d["Volume"].fillna(0), d["Close"]
+                    vx = float(v.iloc[-3:].max()) / max(float(v.iloc[-23:-3].mean()), 1)
+                    mv = (float(c.iloc[-1]) / float(c.iloc[-4]) - 1) * 100
+                    if (vx >= HOT_VOL_X or mv >= HOT_MOVE) and MIN_PRICE <= float(c.iloc[-1]) < MAX_PRICE:
+                        with _lock:
+                            added += sym not in state["hot"]
+                            state["hot"][sym] = time.time()
+                except Exception:
+                    continue
+        log(f"المسح الواسع: {len(syms)} سهم في {time.time() - t0:.0f}s — +{added} نشط")
+        time.sleep(max(5, BROAD_EVERY_SEC - (time.time() - t0)))
+def scan(yf, state):
+    now = datetime.now(timezone.utc)
+    day = now.astimezone(NY).strftime("%Y-%m-%d")
+    with _lock:
+        if state.get("day") != day:
+            state.update(day=day, sent={})
+        for k, t in list(state["hot"].items()):
+            if time.time() - t > HOT_MINUTES * 60:
+                del state["hot"][k]
+        for k, t in list(state["watch"].items()):
+            if time.time() - t > WATCH_DAYS * 86400:
+                del state["watch"][k]
+        hot = set(state["hot"]) | set(state["watch"])
+    try:
+        fast_screen(yf, state)
+    except Exception as e:
+        log(f"fast screen error: {e}")
+    syms = sorted(set(universe(yf)) | hot | set(state["hot"]))
+    t0, n = time.time(), 0
+    for i in range(0, len(syms), 300):
+        chunk = syms[i:i + 300]
+        try:
+            data = yf.download(chunk, period="2d", interval="1m", group_by="ticker",
+                               threads=True, progress=False, auto_adjust=False, prepost=True)
+        except Exception as e:
+            log(f"download failed: {e}")
+            continue
+        now = datetime.now(timezone.utc)
+        for sym in chunk:
+            try:
+                d = get_frame(data, sym, len(chunk))
+                if d is not None:
+                    n += check(yf, state, sym, d, now)
+            except Exception as e:
+                if not _cache.get("err_logged"):
+                    _cache["err_logged"] = True
+                    log(f"{sym}: {e}")
+    log(f"⏱ {time.time() - t0:.0f}s | {len(syms)} سهم نشط — تنبيهات {n}")
+def main():
+    import yfinance as yf
+    state = {"hot": {}, "sent": {}, "moves": {}, "watch": {}, "news_seen": {}, "money": {}, "boom": {}, "absorb": {}, "spring": {}, "spring_lvl": {}}
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+        if raw.get("version") in (8, 9):
+            state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day") if k in raw})
+    except Exception:
+        pass
+    def save():
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(dict(state, version=9), f)
+    if "--test" in sys.argv:
+        send("✅ Explosion Scalper WL", "متصل وشغال — 🟡 تجميع + 🚀 بداية انفجار (3 دقايق)", priority=3)
+    save()
+    end_at = time.time() + RUN_MINUTES * 60
+    # ننتظر بداية الجلسة بدل ما نطلع (عشان نصيد أول شمعة الساعة 12 الرياض)
+    wait = 0
+    while not session(datetime.now(timezone.utc) + timedelta(seconds=wait)) and wait < 7 * 24 * 3600:
+        wait += 60
+    if wait:
+        if time.time() + wait > end_at - 5 * 60:
+            log(f"السوق مقفل — يفتح بعد {wait // 60} دقيقة، ننتظر ونسلّم للتشغيل الجاي")
+            time.sleep(max(0, end_at - 5 * 60 - time.time()))
+            return
+        log(f"ننتظر فتح الجلسة بعد {wait // 60} دقيقة")
+        time.sleep(max(0, wait - datetime.now(timezone.utc).second + 2))
+    threading.Thread(target=broad_loop, args=(yf, state, end_at - 60), daemon=True).start()
+    threading.Thread(target=news_loop, args=(yf, state, end_at - 60), daemon=True).start()
+    while time.time() < end_at - 40:
+        if not session(datetime.now(timezone.utc)):
+            log("السوق مقفل")
+            break
+        t0 = time.time()
+        try:
+            scan(yf, state)
+        except Exception as e:
+            log(f"error: {e}")
+        with _lock:
+            save()
+        time.sleep(max(2, SCAN_EVERY_SEC - (time.time() - t0)))
+    save()
+    log("run finished")
+if __name__ == "__main__":
+    main()
