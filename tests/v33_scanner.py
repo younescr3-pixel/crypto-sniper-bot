@@ -30,7 +30,7 @@ BASE_MAX_W = 25.0    # عرض التجميع 25% أو أقل
 MOVE_VOL_X = 3.0     # حجم الشمعة المتوقع 3× المعتاد
 MOVE_COOLDOWN_MIN = 60
 MOVE_MIN_UP = 2.0     # 🚀 الشمعة طالعة 2% على الأقل من افتتاحها
-BREAK_MIN = 0.3       # 🚀 والسعر فوق قمة التجميع بـ 1% على الأقل
+BREAK_MIN = 0.3       # 🚀 والسعر فوق أعلى سعر آخر 90 دقيقة
 FLAT_MAX = 1.0        # التجميع عرضي: الاتجاه داخله أقل من 1% (أو ثلث عرضه)
 FALL_MAX = 3.0        # مو بعد نزول: السعر قبل التجميع ما كان أعلى منه بأكثر من 3%
 LONG_BASE_DAYS = 5    # تجميع طويل: السهم قاعد عند نفس المستوى 5 أيام أو أكثر
@@ -563,8 +563,7 @@ def analyze(d1, now):
             act_base = len(base_mins) / max(len(base) * BAR_MIN / 6, 1)
             # سهم نشط أصلاً (يتداول كل دقيقة): النشاط ما يكشف شي، نعتمد على قوة الشمعة والكسر
             busy_ok = act_base >= 4 and (c / o - 1) * 100 >= MOVE_MIN_UP
-            ext_ok = (act >= EXT_ACT_BARS and (c / o - 1) * 100 >= EXT_MIN_MOVE
-                      and (act >= act_base * EXT_ACT_X or busy_ok))
+            ext_ok = act >= EXT_ACT_BARS and (c / o - 1) * 100 >= EXT_MIN_MOVE   # تداول متواصل + شمعة قوية
         money_ok = (b_lo > 0 and c > o and c <= b_hi and ref > 0
                     and v > 0 and pv >= ref * MONEY_VOL_X and pv * c >= MONEY_MIN_DOLLARS and MIN_PRICE <= c < MAX_PRICE)
         if money_ok:
