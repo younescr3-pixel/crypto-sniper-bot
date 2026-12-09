@@ -761,7 +761,8 @@ def rating(yf, sym, d1, s, news):
 def alert_tight(sym, s, news):
     w = (s["hi"] / s["lo"] - 1) * 100
     lines = [
-        f"📦 يمشي عرضي في نطاق ضيق آخر ساعة: {fp(s['lo'])} — {fp(s['hi'])} ({w:.1f}%)",
+        f"📦 مسار عرضي طويل من {s['bdays']} أيام تداول بين {fp(s['d_lo'])} — {fp(s['d_hi'])} ({(s['d_hi'] / s['d_lo'] - 1) * 100:.0f}%)",
+        f"🔍 آخر ساعة ضيّق أكثر: {fp(s['lo'])} — {fp(s['hi'])} ({w:.1f}%) قريب من الدعم",
         f"💰 السعر الحين: {fp(s['price'])} — يضغط على سقف النطاق",
         f"🎯 الدخول لما يكسر {fp(s['hi'])} بقوة — يجيك 🚀",
         "",
@@ -904,7 +905,11 @@ def check(yf, state, sym, d1, now):
         if kind == "tight":
             lo5 = low_5d(yf, sym, d1)
             if not lo5 or s["price"] > lo5 * (1 + TIGHT_NEAR_LOW / 100):
-                continue                      # طالع أصلاً — مو تجميع قبل الانفجار                          # الصفقة مفتوحة — نتابعها بدل دخول جديد
+                continue                      # طالع أصلاً — مو تجميع قبل الانفجار
+            days, d_hi, d_lo = daily_base(yf, sym)
+            if days < LONG_BASE_DAYS or s["price"] > d_hi * 1.01:
+                continue                      # لازم مسار عرضي طويل (أيام) مو ساعة بس
+            s["bdays"], s["d_hi"], s["d_lo"] = days, d_hi, d_lo
         if kind in ("move", "money", "absorb", "watch", "spring", "tight"):
             mid = s.get("mid", s["price"])
             s["days"] = long_base_days(yf, sym, mid)
