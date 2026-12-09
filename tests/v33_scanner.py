@@ -561,7 +561,10 @@ def analyze(d1, now):
             act = int((d1.index > t_end - pd.Timedelta(minutes=6)).sum())
             base_mins = d1[(d1.index >= base.index[0]) & (d1.index < d.index[-1])]
             act_base = len(base_mins) / max(len(base) * BAR_MIN / 6, 1)
-            ext_ok = (act >= EXT_ACT_BARS and act >= act_base * EXT_ACT_X and (c / o - 1) * 100 >= EXT_MIN_MOVE)
+            # سهم نشط أصلاً (يتداول كل دقيقة): النشاط ما يكشف شي، نعتمد على قوة الشمعة والكسر
+            busy_ok = act_base >= 4 and (c / o - 1) * 100 >= 3.0 and c >= b_hi * 1.02
+            ext_ok = (act >= EXT_ACT_BARS and (c / o - 1) * 100 >= EXT_MIN_MOVE
+                      and (act >= act_base * EXT_ACT_X or busy_ok))
         money_ok = (b_lo > 0 and c > o and c <= b_hi and ref > 0
                     and v > 0 and pv >= ref * MONEY_VOL_X and pv * c >= MONEY_MIN_DOLLARS and MIN_PRICE <= c < MAX_PRICE)
         if money_ok:
