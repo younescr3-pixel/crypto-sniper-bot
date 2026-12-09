@@ -17,4 +17,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -q yfinance pyyaml
-      - run: python tests/downcheck.py ${{ github.event.inputs.symbols }}
+      - run: python tests/look.py ${{ github.event.inputs.symbols }}
