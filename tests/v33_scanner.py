@@ -960,7 +960,7 @@ def check_pine(yf, state, sym, d1, now):
     if not r:
         return 0
     pre_sig, brk_sig, s = r
-    n = 0
+    n = wl_entry(yf, state, sym, d1, now)
     for kind, on in (("pre", pre_sig), ("brk", brk_sig)):
         if not on:
             continue
@@ -975,6 +975,38 @@ def check_pine(yf, state, sym, d1, now):
         (alert_pine_pre if kind == "pre" else alert_pine_brk)(sym, s, news)
         n += 1
     return n
+def wl_entry(yf, state, sym, d1, now):
+    """🟢 علامة «دخول» من مؤشر Explosion Scalper WL على فريم 3 دقايق (نفس اللي على شارتك)"""
+    _, d = to_bars(d1)
+    if len(d) < 60:
+        return 0
+    L, r_last, vx = pine_signals(d)
+    if not L:
+        return 0
+    c = float(d["Close"].iloc[-1])
+    if not (MIN_PRICE <= c < MAX_PRICE):
+        return 0
+    bar = int(d.index[-1].timestamp())
+    with _lock:
+        seen = state["pine"].setdefault(sym, {})
+        if seen.get("wl") == bar:
+            return 0
+        seen["wl"] = bar
+        state["watch"][sym] = time.time()
+    rk = float(atr(d, 14).iloc[-1]) * STOP_ATR
+    find_exchange(yf, sym)
+    news = latest_news(yf, sym)
+    lines = [
+        f"💰 الدخول: {fp(c)} | الحجم {vx:.1f}× | RSI {r_last:.0f}",
+        f"🥇 هدف 1: {fp(c + rk)} ({rk / c * 100:+.1f}%)",
+        f"🥈 هدف 2: {fp(c + 2 * rk)} ({2 * rk / c * 100:+.1f}%)",
+        f"🛑 الوقف: {fp(c - rk)} ({-rk / c * 100:.1f}%)",
+        "",
+        news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]
+    send(f"🟢 دخول {sym} (3m) | {fp(c)}", "\n".join(lines), click=chart(sym), priority=5, tags=["green_circle"])
+    return 1
 def alert_pine_pre(sym, s, news):
     lines = [
         f"💰 السعر: {fp(s['price'])} | RVOL: {s['rvol']:.2f} | RSI: {s['rsi']:.0f}",
