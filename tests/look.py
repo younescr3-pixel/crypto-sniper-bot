@@ -2,7 +2,7 @@ import sys, pandas as pd, yfinance as yf
 from zoneinfo import ZoneInfo
 R = ZoneInfo("Asia/Riyadh")
 sym, a, b = sys.argv[1], sys.argv[2], sys.argv[3]          # HH:MM الرياض
-d = yf.download(sym, period="1d", interval="1m", prepost=True, progress=False, auto_adjust=False)
+d = yf.download(sym, period="5d", interval="1m", prepost=True, progress=False, auto_adjust=False)
 if isinstance(d.columns, pd.MultiIndex): d.columns = d.columns.get_level_values(0)
 d.index = d.index.tz_convert(R)
 t = d.between_time(a, b)
