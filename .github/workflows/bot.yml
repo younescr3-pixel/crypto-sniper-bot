@@ -87,7 +87,7 @@ jobs:
           ABS_LAST_MIN = 30     # آخر دفعة خلال آخر 30 دقيقة
           ABS_COOLDOWN_MIN = 60
           LONG_BASE_BAND = 10.0 # التجميع العرضي: أعلى وأقل سعر خلال الأيام داخل 10%
-          ENABLED = {"move", "spring"}   # التنبيهات الشغّالة (+ الأخبار): 🚀 انفجار بعد تجميع، 🪤 Spring
+          ENABLED = {"move"}   # 🚀 زخم بداية دخول مضارب (+ الأخبار دايماً)
           DOWNTREND_DAYS = 10   # مو بعد نزول: نشوف آخر 10 أيام
           # ===== 🪤 Spring (نهاية التجميع — وايكوف) =====
           SPRING_GREENS = 3     # 🪤 Spring: 3 شموع خضراء أو أكثر
@@ -711,22 +711,23 @@ jobs:
               lines = [
                   f"💰 الدخول: {fp(p)} (الشمعة فتحت {fp(s['open'])} — لها {s['sec']} ثانية)",
                   (f"📦 صندوق تجميع عرضي {s['box_n'] * BAR_MIN / 60:.1f} ساعة بين {fp(s['lo'])} و {fp(s['hi'])} — شموع صغيرة وسيولة جافة"
-                   if s.get("box") else base_span(s)),
+                   if s.get("box") else f"⚡ زخم مفاجئ — بداية دخول مضارب"),
                   ((f"💥 أول شمعة خضراء تخترق الصندوق بسيولة ضخمة {s['volx']:.0f}× حجم التجميع" if not s.get("ext") else
                     f"💥 أول شمعة خضراء تخترق الصندوق بقوة ({(s['price'] / s['hi'] - 1) * 100:+.1f}%)") if s.get("box") else
+                   f"🧱 كسر أعلى سعر في آخر 90 دقيقة ({fp(s['hi'])}) — الشمعة {(s['price'] / s['open'] - 1) * 100:+.1f}%" if not s.get("from_spring") else
                    f"🟩 شمعة خضراء كبيرة تجاوزت مستوى الـ Spring ({fp(s['sp_hi'])}) بسيولة" if s.get("from_spring")
                    else f"🧱 كسر قمة التجميع {fp(s['hi'])} (التجميع {fp(s['lo'])} — {fp(s['hi'])})"),
                   f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
                   f"🥈 هدف 2: {fp(s['t2'])} ({pct(s['t2']):+.1f}%)",
                   f"🥉 هدف 3: {fp(s['t3'])} ({pct(s['t3']):+.1f}%)",
-                  f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) " + ("تحت شموع الـ Spring" if s.get("from_spring") else "تحت الصندوق" if s.get("box") else "تحت التجميع"),
+                  f"🛑 الوقف: {fp(s['stop'])} ({pct(s['stop']):.1f}%) " + ("تحت شموع الـ Spring" if s.get("from_spring") else "تحت الصندوق" if s.get("box") else "تحت قاع آخر 90 دقيقة"),
                   (f"📊 الحجم {s['volx']:.1f}× المعتاد" if not s.get("ext") else
                    f"⚡ تداول نشط ({s['act']} من آخر 6 دقايق) — ⚠️ بدون تأكيد حجم (ياهو ما يعطي حجم البريماركت)"),
                   "",
                   news_line(news),
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
               ]
-              send(f"🚀 دخول {sym} — بداية انفجار | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
+              send(f"🚀 زخم {sym} — بداية دخول مضارب | {fp(p)}", "\n".join(lines), click=chart(sym), priority=5, tags=["rocket"])
           import threading
           _lock = threading.Lock()
           def get_frame(data, sym, n):
@@ -791,8 +792,8 @@ jobs:
                   if kind in ("move", "money", "absorb", "watch", "spring"):
                       mid = s.get("mid", s["price"])
                       s["days"] = long_base_days(yf, sym, mid)
-                      if kind == "move" and s.get("box"):
-                          pass                          # 📦 اختراق صندوق التجميع — مقبول بدون شرط الأيام
+                      if kind == "move":
+                          pass                          # 🚀 زخم: ما نشترط تجميع أيام
                       elif kind in ("move", "spring"):
                           days, d_hi, d_lo = daily_base(yf, sym)
                           if days < LONG_BASE_DAYS:
