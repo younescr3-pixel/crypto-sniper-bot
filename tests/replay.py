@@ -33,6 +33,10 @@ while t <= t1:
         part = d1[d1.index <= now - pd.Timedelta(seconds=sec % 60 + 1)] if False else d1[d1.index < pd.Timestamp(now).floor("1min") + pd.Timedelta(minutes=0)]
         part = d1[d1.index <= pd.Timestamp(now).floor("1min")]
         res = S.analyze(part, now)
+        _, d3 = S.to_bars(part); b3 = d3.iloc[-31:-1]
+        pa = float(S.atr(d3.iloc[:-1], 14).iloc[-1]); l3 = d3.iloc[-1]; rg = max(l3.High - l3.Low, 1e-4)
+        bm = part[(part.index >= b3.index[0]) & (part.index < d3.index[-1])]
+        print("   rg %.3f atr %.3f need>%.3f pos %.2f act_base %.1f ref_vol %.0f" % (rg, pa, pa * 1.3, (l3.Close - l3.Low) / rg, len(bm) / max(len(b3) * 3 / 6, 1), d3.Volume.iloc[:-1].iloc[-20:].mean()))
         _, dd = S.to_bars(part)
         lv = dd.iloc[-1]; base = dd.iloc[-31:-1]
         print(pd.Timestamp(now).tz_convert(R).strftime("%H:%M:%S"), "live O%.3f H%.3f L%.3f C%.3f V%d | base hi %.3f | 1m bars in last 6m %d" % (lv.Open, lv.High, lv.Low, lv.Close, lv.Volume, base.High.max(), (part.index > part.index[-1] - pd.Timedelta(minutes=6)).sum()))
