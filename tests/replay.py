@@ -3,6 +3,12 @@ import sys, importlib.util, pandas as pd, yfinance as yf
 from zoneinfo import ZoneInfo
 spec = importlib.util.spec_from_file_location("scanner", sys.argv[1])
 S = importlib.util.module_from_spec(spec); spec.loader.exec_module(S)
+_bb = S.box_break
+def dbg(d, now, box):
+    r = _bb(d, now, box); lv = d.iloc[-1]
+    print("  box", {k: (round(v, 4) if isinstance(v, float) else v) for k, v in box.items()}, "live O%.3f C%.3f V%d" % (lv.Open, lv.Close, lv.Volume), "->", bool(r))
+    return r
+S.box_break = dbg
 sym, a, b = sys.argv[2], sys.argv[3], sys.argv[4]
 R = ZoneInfo("Asia/Riyadh")
 d1 = yf.download(sym, period="5d", interval="1m", prepost=True, progress=False, auto_adjust=False)
