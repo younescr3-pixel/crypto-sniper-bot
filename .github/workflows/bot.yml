@@ -6,6 +6,10 @@ on:
     - cron: '*/5 0-1 * * 2-6'
   workflow_dispatch:
 
+permissions:
+  actions: write
+  contents: read
+
 concurrency:
   group: radar
   cancel-in-progress: false
@@ -90,6 +94,7 @@ jobs:
           SPRING_MAX_REDS = 2   # يسمح بشمعة أو شمعتين حمراء بينها
           SPRING_PRE_BARS = 40  # الساعتين اللي قبل الشموع لازم تكون بنفس المستوى (مو نزول ولا طلوع)
           SPRING_PRE_MAX = 2.0  # كل إغلاقاتها داخل ±2% من مستوى الشموع
+          BOX_EXT_UP = 3.0  # بريماركت بدون حجم: لازم الاختراق 3% فوق الصندوق وكل دقيقة فيها صفقات
           BOX_MAX = 3.0; BOX_MIN_BARS = 40; BOX_SMALL = 0.6; BOX_DRY = 0.6; BOX_BREAK_X = 5.0
           SUPPORT_ZONE = 0.33   # الشموع لازم تكون في الثلث السفلي من التجميع = خط الدعم
           SPRING_LEVEL = 1.5    # بنفس المستوى: إغلاقاتها داخل 1.5% من بعض
@@ -574,6 +579,7 @@ jobs:
                       small = avg_rg <= (bx_hi - bx_lo) * BOX_SMALL + 1e-9
                       dry = pv_ <= 0 or bv <= pv_ * BOX_DRY
                       box = {"ok": small and dry, "hi": bx_hi, "lo": bx_lo, "n": nbx, "bv": bv}
+                  box["act"] = int((d1.index >= d.index[-1]).sum())
                   bb = box_break(d, now, box)
                   if bb:
                       out.append(("move", bb))
@@ -618,7 +624,7 @@ jobs:
               return out
           def box_break(d, now, box):
               """🚀 أول شمعة خضراء تطلع فوق صندوق التجميع بسيولة ضخمة"""
-              if not box.get("ok") or box["bv"] <= 0:
+              if not box.get("ok"):
                   return None
               lv = d.iloc[-1]
               o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
@@ -627,12 +633,17 @@ jobs:
                   return None
               pv = v * BAR_MIN * 60 / elapsed
               rg = max(h - l, 1e-6)
-              if (c > box["hi"] * 1.005 and c > o and (c - l) / rg >= 0.6 and pv >= box["bv"] * BOX_BREAK_X
-                      and pv * c >= MOVE_MIN_DOLLARS and MIN_PRICE <= c < MAX_PRICE):
+              shape = c > o and (c - l) / rg >= 0.6 and MIN_PRICE <= c < MAX_PRICE
+              vol_ok = box["bv"] > 0 and v > 0 and pv >= box["bv"] * BOX_BREAK_X and pv * c >= MOVE_MIN_DOLLARS
+              # ياهو ما يعطي حجم البريماركت/بعد الإغلاق: نعتمد على قوة الاختراق ونشاط الصفقات
+              ext = (v <= 0 and c > box["hi"] * (1 + BOX_EXT_UP / 100) and (c / o - 1) * 100 >= BOX_EXT_UP
+                     and box.get("act", 0) >= int(elapsed // 60) + 1)
+              if shape and c > box["hi"] * 1.005 and (vol_ok or ext):
                   stop = box["lo"] * 0.99
                   risk = c - stop
                   return {"price": c, "open": o, "hi": box["hi"], "lo": box["lo"], "stop": stop, "box_n": box["n"],
-                          "t1": c + risk, "t2": c + 2 * risk, "t3": c + 3 * risk, "volx": pv / box["bv"], "act": 0,
+                          "t1": c + risk, "t2": c + 2 * risk, "t3": c + 3 * risk,
+                          "volx": pv / box["bv"] if vol_ok else 0, "act": box.get("act", 0), "ext": not vol_ok,
                           "sec": int(elapsed), "bar": int(d.index[-1].timestamp()), "box": True, "flat": True,
                           "mid": (box["hi"] + box["lo"]) / 2}
               return None
@@ -701,7 +712,8 @@ jobs:
                   f"💰 الدخول: {fp(p)} (الشمعة فتحت {fp(s['open'])} — لها {s['sec']} ثانية)",
                   (f"📦 صندوق تجميع عرضي {s['box_n'] * BAR_MIN / 60:.1f} ساعة بين {fp(s['lo'])} و {fp(s['hi'])} — شموع صغيرة وسيولة جافة"
                    if s.get("box") else base_span(s)),
-                  (f"💥 أول شمعة خضراء تخترق الصندوق بسيولة ضخمة {s['volx']:.0f}× حجم التجميع" if s.get("box") else
+                  ((f"💥 أول شمعة خضراء تخترق الصندوق بسيولة ضخمة {s['volx']:.0f}× حجم التجميع" if not s.get("ext") else
+                    f"💥 أول شمعة خضراء تخترق الصندوق بقوة ({(s['price'] / s['hi'] - 1) * 100:+.1f}%)") if s.get("box") else
                    f"🟩 شمعة خضراء كبيرة تجاوزت مستوى الـ Spring ({fp(s['sp_hi'])}) بسيولة" if s.get("from_spring")
                    else f"🧱 كسر قمة التجميع {fp(s['hi'])} (التجميع {fp(s['lo'])} — {fp(s['hi'])})"),
                   f"🥇 هدف 1: {fp(s['t1'])} ({pct(s['t1']):+.1f}%)",
@@ -939,6 +951,17 @@ jobs:
                   send("✅ Explosion Scalper WL", "متصل وشغال — 🟡 تجميع + 🚀 بداية انفجار (3 دقايق)", priority=3)
               save()
               end_at = time.time() + RUN_MINUTES * 60
+              # ننتظر بداية الجلسة بدل ما نطلع (عشان نصيد أول شمعة الساعة 12 الرياض)
+              wait = 0
+              while not session(datetime.now(timezone.utc) + timedelta(seconds=wait)) and wait < 7 * 24 * 3600:
+                  wait += 60
+              if wait:
+                  if time.time() + wait > end_at - 5 * 60:
+                      log(f"السوق مقفل — يفتح بعد {wait // 60} دقيقة، ننتظر ونسلّم للتشغيل الجاي")
+                      time.sleep(max(0, end_at - 5 * 60 - time.time()))
+                      return
+                  log(f"ننتظر فتح الجلسة بعد {wait // 60} دقيقة")
+                  time.sleep(max(0, wait - datetime.now(timezone.utc).second + 2))
               threading.Thread(target=broad_loop, args=(yf, state, end_at - 60), daemon=True).start()
               threading.Thread(target=news_loop, args=(yf, state, end_at - 60), daemon=True).start()
               while time.time() < end_at - 40:
@@ -966,3 +989,9 @@ jobs:
         with:
           path: radar_state.json
           key: radar-state-${{ github.run_id }}
+
+      - name: Start next run (بدون انتظار جدولة GitHub)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run bot.yml --ref main -R ${{ github.repository }} || true
