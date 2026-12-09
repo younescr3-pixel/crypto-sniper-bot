@@ -99,6 +99,17 @@ jobs:
           B_NEAR_BOT = 2.5
           B_MAX_RSI = 52.0
           B_ATR_LEN, B_SL_MULT = 14, 1.2
+          # ===== 📐 نموذج: شموع متراصة ← شمعة متجاوزة (تنبيه) ← بداية الشمعة المنفجرة (دخول) — فريم 3 دقايق =====
+          PATTERN_MODE = True
+          PT_MIN_BARS = 10          # الشموع المتراصة: 10 شموع على الأقل (30 دقيقة)
+          PT_MAX_BARS = 40
+          PT_BOX_MAX = 3.0          # النطاق كله داخل 3%
+          PT_SMALL = 0.5            # متوسط طول الشمعة ≤ نص عرض النطاق (شموع صغيرة)
+          PT_BODY = 0.5             # الشمعة المتجاوزة: جسمها ≥ 50% من طولها
+          PT_VOL_X = 2.0            # وحجمها ≥ ضعف متوسط حجم الشموع المتراصة
+          PT_MIN_DOLLARS = 20_000   # وسيولتها ≥ 20 ألف دولار (لما يتوفر الحجم)
+          PT_ENTRY_BARS = 2         # الدخول: خلال الشمعتين اللي بعد المتجاوزة
+          PT_COOLDOWN_MIN = 90      # ما يتكرر التنبيه على نفس السهم قبل 90 دقيقة
           EARLY_MODE = True         # 🚀 MOMENTUM HUNTER PRO - EARLY EXPLOSION (1m مراقبة + 15m استراتيجية)
           E_MIN_RVOL = 1.8
           E_BB_PERIOD, E_BB_STD = 20, 2
@@ -1313,7 +1324,84 @@ jobs:
                   (alert_bottom_pre if kind == "bpre" else alert_bottom_brk)(sym, s, news)
                   n += 1
               return n
+          def pt_send(title, lines, sym, news, prio, tag):
+              body = lines + ["", news_line(news), f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
+              send(title, "\n".join(body), click=chart(sym), priority=prio, tags=[tag])
+          def check_pattern(yf, state, sym, d1, now):
+              d1 = d1.dropna(subset=["Close"])
+              if len(d1) < 60 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+                  return 0
+              _, d = to_bars(d1)
+              if len(d) < PT_MIN_BARS + 3:
+                  return 0
+              elapsed = (now - d.index[-1].to_pydatetime()).total_seconds()
+              live = elapsed < BAR_MIN * 60
+              closed = d.iloc[:-1] if live else d
+              ps = state["pine"].setdefault(sym, {})
+              n = 0
+              # ===== ① الشمعة المتجاوزة (آخر شمعة مسكّرة) بعد شموع متراصة =====
+              b = closed.iloc[-1]
+              bo, bh, bl, bc, bv = (float(b[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
+              hi, lo, k = 0.0, float("inf"), 0
+              for i in range(len(closed) - 2, max(-1, len(closed) - 2 - PT_MAX_BARS), -1):
+                  h2, l2 = max(hi, float(closed["High"].iloc[i])), min(lo, float(closed["Low"].iloc[i]))
+                  if l2 <= 0 or (h2 / l2 - 1) * 100 > PT_BOX_MAX:
+                      break
+                  hi, lo, k = h2, l2, k + 1
+              bar_t = int(closed.index[-1].timestamp())
+              if k >= PT_MIN_BARS and ps.get("pt_alert") != bar_t and time.time() - ps.get("pt_t", 0) > PT_COOLDOWN_MIN * 60:
+                  box = closed.iloc[len(closed) - 1 - k:len(closed) - 1]
+                  small = float((box["High"] - box["Low"]).mean()) <= (hi - lo) * PT_SMALL + 1e-9
+                  rg = max(bh - bl, 1e-9)
+                  bvol = float(box["Volume"].mean())
+                  if bvol > 0:
+                      vol_ok = bv >= bvol * PT_VOL_X and bv * bc >= PT_MIN_DOLLARS
+                  else:                                  # بريماركت بدون حجم: لازم صفقات في كل دقايق الشمعة وجسم 1% فأكثر
+                      mins = int(((d1.index >= closed.index[-1]) & (d1.index < closed.index[-1] + pd.Timedelta(minutes=BAR_MIN))).sum())
+                      vol_ok = mins >= BAR_MIN and (bc / bo - 1) * 100 >= 1.0
+                  if (small and bc > bo and bc > hi and (bc - bo) / rg >= PT_BODY and vol_ok
+                          and MIN_PRICE <= bc < MAX_PRICE):
+                      with _lock:
+                          ps["pt_alert"] = bar_t
+                          ps["pt_t"] = time.time()
+                          ps["pt"] = {"bar": bar_t, "hi": bh, "lo": bl, "box_hi": hi, "box_lo": lo, "k": k}
+                          state["watch"][sym] = time.time()
+                      find_exchange(yf, sym)
+                      news = latest_news(yf, sym)
+                      pt_send(f"🔔 تنبيه {sym} — شمعة تجاوزت التجميع | {fp(bc)}", [
+                          f"📦 شموع متراصة {k * BAR_MIN} دقيقة بين {fp(lo)} — {fp(hi)} ({(hi / lo - 1) * 100:.1f}%)",
+                          f"🕯️ الشمعة المتجاوزة سكّرت {fp(bc)} فوق قمة النطاق {fp(hi)}" + (f" — حجمها {bv / bvol:.1f}×" if bvol > 0 else ""),
+                          f"🎯 الدخول لما الشمعة الجاية تكسر {fp(bh)} — يجيك 🟢",
+                      ], sym, news, 4, "bell")
+                      n += 1
+              # ===== ② بداية الشمعة المنفجرة = الدخول =====
+              pt = ps.get("pt")
+              if pt and live:
+                  after = int((d.index > pd.Timestamp(pt["bar"], unit="s", tz="UTC")).sum())   # كم شمعة بعد المتجاوزة (مع الحالية)
+                  lv = d.iloc[-1]
+                  c, o = float(lv["Close"]), float(lv["Open"])
+                  if after > PT_ENTRY_BARS:
+                      ps.pop("pt", None)
+                  elif c > pt["hi"] * 1.002 and c > o and ps.get("pt_entry") != pt["bar"]:
+                      with _lock:
+                          ps["pt_entry"] = pt["bar"]
+                          ps.pop("pt", None)
+                      stop = min(pt["lo"], pt["box_hi"]) * 0.995
+                      risk = max(c - stop, c * 0.005)
+                      find_exchange(yf, sym)
+                      news = latest_news(yf, sym)
+                      pt_send(f"🟢 دخول {sym} — بداية الشمعة المنفجرة | {fp(c)}", [
+                          f"💰 الدخول: {fp(c)} — كسر قمة الشمعة المتجاوزة {fp(pt['hi'])}",
+                          f"📦 التجميع: {fp(pt['box_lo'])} — {fp(pt['box_hi'])}",
+                          f"🛑 الوقف: {fp(stop)} ({(stop / c - 1) * 100:.1f}%) تحت الشمعة المتجاوزة",
+                          f"🥇 هدف 1: {fp(c + risk)} ({risk / c * 100:+.1f}%)",
+                          f"🥈 هدف 2: {fp(c + 2 * risk)} ({2 * risk / c * 100:+.1f}%)",
+                      ], sym, news, 5, "green_circle")
+                      n += 1
+              return n
           def check_pine(yf, state, sym, d1, now):
+              if PATTERN_MODE:
+                  return check_pattern(yf, state, sym, d1, now)
               if EARLY_MODE:
                   return check_bottom(yf, state, sym, d1, now)          # 🚀 تأكيد الانفجار من الدعم/القاع فقط
               if HUNTER_MODE:
