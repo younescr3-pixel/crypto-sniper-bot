@@ -72,8 +72,11 @@ LC_BOX_PCT = 4.0          # التجميع كله داخل 4%
 LC_SMALL = 0.5            # شموع التجميع صغيرة: متوسط طولها ≤ نص عرض التجميع
 LC_BODY_X = 2.5           # الشمعة الطويلة: جسمها ≥ 2.5× متوسط طول الشمعة (ATR)
 LC_MIN_UP = 5.0           # وطالعة 5% أو أكثر من افتتاحها
-LC_VOL_X = 2.0            # وحجمها ≥ ضعف حجم شموع التجميع
-LC_MIN_DOLLARS = 20_000
+LC_VOL_X = 5.0            # زخم قوي: حجمها ≥ 5× متوسط حجم شموع 15 دقيقة
+LC_MIN_DOLLARS = 100_000  # وسيولتها ≥ 100 ألف دولار
+LC_BASE_DAYS = 3          # التجميع: مسار عرضي طويل 3 أيام أو أكثر
+LC_BASE_BAND = 6.0        # خط مستقيم واضح: أعلى وأقل سعر في كل الأيام داخل 6%
+LC_MAX_DAY_UP = 10.0      # بداية الحركة: السهم ما يكون طالع أكثر من 10% اليوم قبل الشمعة
 LC_PRE_UP = 7.0           # البريماركت (بدون حجم): 7% أو أكثر وصفقات كل دقيقة
 LC_MIN_PRICE = 0.50
 LC_COOLDOWN_MIN = 90
@@ -1570,6 +1573,19 @@ def check_linked(yf, state, sym, d1, now):
                 ] + tail), click=chart(sym), priority=5, tags=["rocket"])
                 n += 1
     return n
+def line_base(yf, sym):
+    """مسار عرضي خط مستقيم: كم يوم (من أمس ورا) أعلى وأقل سعر داخل 6%"""
+    long_base_days(yf, sym, 1.0)
+    d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
+    if d is None or d.empty:
+        return 0, 0.0, 0.0
+    hi, lo, n = 0.0, float("inf"), 0
+    for _, r in d.iloc[::-1].iterrows():
+        h, l = max(hi, float(r["High"])), min(lo, float(r["Low"]))
+        if l <= 0 or (h / l - 1) * 100 > LC_BASE_BAND:
+            break
+        hi, lo, n = h, l, n + 1
+    return n, hi, (lo if n else 0.0)
 def check_longcandle(yf, state, sym, d1, now):
     """🕯️ شمعة خضراء طويلة طالعة من تجميع — يرسل وهي تتكوّن"""
     d1 = d1.dropna(subset=["Close"])
@@ -1594,41 +1610,42 @@ def check_longcandle(yf, state, sym, d1, now):
     body = c - o
     if body < avg_body * LC_BODY_X or (c / o - 1) * 100 < LC_MIN_UP:
         return 0
-    hi, lo, k = 0.0, float("inf"), 0
-    for i in range(len(closed) - 1, max(-1, len(closed) - 1 - LC_BOX_MAX_BARS), -1):
-        h2, l2 = max(hi, float(closed["High"].iloc[i])), min(lo, float(closed["Low"].iloc[i]))
-        if l2 <= 0 or (h2 / l2 - 1) * 100 > LC_BOX_PCT:
-            break
-        hi, lo, k = h2, l2, k + 1
-    if k < LC_BOX_MIN or c <= hi:
-        return 0                                   # لازم طالعة من تجميع وفوق قمته
-    box = closed.iloc[len(closed) - k:]
-    if float((box["High"] - box["Low"]).mean()) > (hi - lo) * LC_SMALL + 1e-9:
-        return 0
-    bvol = float(box["Volume"].mean())
+    nz = closed["Volume"][closed["Volume"] > 0].iloc[-26:]
+    bvol = float(nz.mean()) if len(nz) >= 8 else 0.0
     pv = v * LC_TF * 60 / elapsed
-    if bvol > 0:
+    if bvol > 0 and v > 0:
         if pv < bvol * LC_VOL_X or pv * c < LC_MIN_DOLLARS:
             return 0
-        vol_txt = f"📊 حجمها {pv / bvol:.1f}× حجم التجميع"
+        vol_txt = f"📊 زخم قوي: حجمها {pv / bvol:.1f}× المعتاد — سيولة {pv * c / 1e3:.0f} ألف $"
     else:
         mins = int((d1.index >= d.index[-1]).sum())
         if (c / o - 1) * 100 < LC_PRE_UP or mins < int(elapsed // 60) + 1:
             return 0
         vol_txt = "📊 بريماركت — بدون حجم من ياهو (صفقات كل دقيقة)"
+    # 📦 مسار عرضي طويل لعدة أيام، والشمعة طالعة فوق قمته (أول حركة اليوم)
+    days, hi, lo = line_base(yf, sym)
+    if days < LC_BASE_DAYS or c <= hi:
+        return 0
+    et = d1.index.tz_convert(NY)
+    tday = d1[(et.date == now.astimezone(NY).date()) & (d1.index < d.index[-1])]
+    if len(tday):
+        if float(tday["High"].max()) > hi * 1.01:
+            return 0                               # كسر القمة قبل كذا اليوم — مو بداية الحركة
+        if float(tday["Close"].iloc[-1]) > float(tday["Open"].iloc[0]) * (1 + LC_MAX_DAY_UP / 100):
+            return 0
     with _lock:
         ps["lc_t"] = time.time()
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
-    stop = lo * 0.995
+    stop = min(o, float(lv["Low"])) * 0.99
     risk = max(c - stop, c * 0.005)
     send(f"🕯️ شمعة طويلة كبيرة (15m) من تجميع {sym} | {fp(c)}", "\n".join([
         f"🕯️ شمعة خضراء طويلة: {(c / o - 1) * 100:+.1f}% — جسمها {body / avg_body:.1f}× متوسط طول الشمعة",
-        f"📦 طالعة من تجميع {k * LC_TF / 60:.1f} ساعة بين {fp(lo)} — {fp(hi)} ({(hi / lo - 1) * 100:.1f}%)",
+        f"📦 طالعة من مسار عرضي {days} أيام بين {fp(lo)} — {fp(hi)} ({(hi / lo - 1) * 100:.1f}%)",
         vol_txt,
         f"💰 السعر: {fp(c)} (فتحت {fp(o)} — لها {int(elapsed)} ثانية)",
-        f"🛑 الوقف: {fp(stop)} ({(stop / c - 1) * 100:.1f}%) تحت التجميع",
+        f"🛑 الوقف: {fp(stop)} ({(stop / c - 1) * 100:.1f}%) تحت الشمعة",
         f"🎯 هدف 1: {fp(c + risk)} | هدف 2: {fp(c + 2 * risk)}",
         "", news_line(news),
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
