@@ -1445,10 +1445,13 @@ jobs:
               d1 = d1.dropna(subset=["Close"])
               if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
                   return 0
+              nny = now.astimezone(NY)
+              if nny.weekday() >= 5 or not (9 * 60 + 30 <= nny.hour * 60 + nny.minute < 16 * 60):
+                  return 0                      # خارج الجلسة الرسمية: لا نحلل شموع أمس الميتة
               et = d1.index.tz_convert(NY)
               m = et.hour * 60 + et.minute
               rth = d1[(m >= 9 * 60 + 30) & (m < 16 * 60)]                    # yf.download بدون prepost
-              if not len(rth):
+              if not len(rth) or rth.index[-1].tz_convert(NY).date() != nny.date():
                   return 0
               df = rth.resample("5min", label="left", closed="left").agg(
                   {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
