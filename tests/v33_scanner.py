@@ -63,6 +63,19 @@ USH_MODE = True
 USH_RVOL_MIN = 1.8
 USH_CONS_BARS = 8
 USH_MAX_RANGE = 3.5
+# ===== 🕯️ الشمعة الطويلة الطالعة من تجميع (3 دقايق) =====
+LONG_MODE = True
+LC_BOX_MIN = 10           # التجميع: 10 شموع على الأقل (30 دقيقة)
+LC_BOX_MAX_BARS = 60
+LC_BOX_PCT = 3.0          # التجميع كله داخل 3%
+LC_SMALL = 0.5            # شموع التجميع صغيرة: متوسط طولها ≤ نص عرض التجميع
+LC_BODY_X = 3.0           # الشمعة الطويلة: جسمها ≥ 3× متوسط أجسام آخر 20 شمعة
+LC_MIN_UP = 2.0           # وطالعة 2% أو أكثر من افتتاحها
+LC_VOL_X = 2.0            # وحجمها ≥ ضعف حجم شموع التجميع
+LC_MIN_DOLLARS = 20_000
+LC_PRE_UP = 3.0           # البريماركت (بدون حجم): 3% أو أكثر وصفقات كل دقيقة
+LC_MIN_PRICE = 0.50
+LC_COOLDOWN_MIN = 90
 LINK_WINDOW_MIN = 30      # الكسر يُحسب خلال أول 30 دقيقة من أول ما طلع فوق قمة التجميع اليوم
 LINK_T3_AFTER_T2_MIN = 90 # تنبيه 3 لازم يجي بعد تنبيه 2 على نفس السهم خلال 90 دقيقة
 USH_MIN_DAYS = 1          # التجميع بالأيام: يوم أو يومين أو أسبوع أو شهر (أعلى وأقل سعر داخل 10%)
@@ -1556,7 +1569,73 @@ def check_linked(yf, state, sym, d1, now):
                 ] + tail), click=chart(sym), priority=5, tags=["rocket"])
                 n += 1
     return n
+def check_longcandle(yf, state, sym, d1, now):
+    """🕯️ شمعة خضراء طويلة طالعة من تجميع — يرسل وهي تتكوّن"""
+    d1 = d1.dropna(subset=["Close"])
+    if len(d1) < 60 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+        return 0
+    _, d = to_bars(d1)
+    if len(d) < LC_BOX_MIN + 22:
+        return 0
+    elapsed = (now - d.index[-1].to_pydatetime()).total_seconds()
+    if elapsed < MIN_BAR_SEC or elapsed >= BAR_MIN * 60:
+        return 0                                   # لازم شمعة حية تتكوّن
+    lv = d.iloc[-1]
+    o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
+    if not (LC_MIN_PRICE <= c < MAX_PRICE) or c <= o:
+        return 0
+    ps = state["pine"].setdefault(sym, {})
+    if time.time() - ps.get("lc_t", 0) < LC_COOLDOWN_MIN * 60:
+        return 0
+    closed = d.iloc[:-1]
+    bodies = (closed["Close"] - closed["Open"]).abs().iloc[-20:]
+    avg_body = max(float(bodies.mean()), c * 0.0005)
+    body = c - o
+    if body < avg_body * LC_BODY_X or (c / o - 1) * 100 < LC_MIN_UP:
+        return 0
+    hi, lo, k = 0.0, float("inf"), 0
+    for i in range(len(closed) - 1, max(-1, len(closed) - 1 - LC_BOX_MAX_BARS), -1):
+        h2, l2 = max(hi, float(closed["High"].iloc[i])), min(lo, float(closed["Low"].iloc[i]))
+        if l2 <= 0 or (h2 / l2 - 1) * 100 > LC_BOX_PCT:
+            break
+        hi, lo, k = h2, l2, k + 1
+    if k < LC_BOX_MIN or c <= hi:
+        return 0                                   # لازم طالعة من تجميع وفوق قمته
+    box = closed.iloc[len(closed) - k:]
+    if float((box["High"] - box["Low"]).mean()) > (hi - lo) * LC_SMALL + 1e-9:
+        return 0
+    bvol = float(box["Volume"].mean())
+    pv = v * BAR_MIN * 60 / elapsed
+    if bvol > 0:
+        if pv < bvol * LC_VOL_X or pv * c < LC_MIN_DOLLARS:
+            return 0
+        vol_txt = f"📊 حجمها {pv / bvol:.1f}× حجم التجميع"
+    else:
+        mins = int((d1.index >= d.index[-1]).sum())
+        if (c / o - 1) * 100 < LC_PRE_UP or mins < int(elapsed // 60) + 1:
+            return 0
+        vol_txt = "📊 بريماركت — بدون حجم من ياهو (صفقات كل دقيقة)"
+    with _lock:
+        ps["lc_t"] = time.time()
+        state["watch"][sym] = time.time()
+    find_exchange(yf, sym)
+    news = latest_news(yf, sym)
+    stop = lo * 0.995
+    risk = max(c - stop, c * 0.005)
+    send(f"🕯️ شمعة طويلة من تجميع {sym} | {fp(c)}", "\n".join([
+        f"🕯️ شمعة خضراء طويلة: {(c / o - 1) * 100:+.1f}% — جسمها {body / avg_body:.0f}× الشموع العادية",
+        f"📦 طالعة من تجميع {k * BAR_MIN} دقيقة بين {fp(lo)} — {fp(hi)} ({(hi / lo - 1) * 100:.1f}%)",
+        vol_txt,
+        f"💰 السعر: {fp(c)} (فتحت {fp(o)} — لها {int(elapsed)} ثانية)",
+        f"🛑 الوقف: {fp(stop)} ({(stop / c - 1) * 100:.1f}%) تحت التجميع",
+        f"🎯 هدف 1: {fp(c + risk)} | هدف 2: {fp(c + 2 * risk)}",
+        "", news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]), click=chart(sym), priority=5, tags=["candle"])
+    return 1
 def check_pine(yf, state, sym, d1, now):
+    if LONG_MODE:
+        return check_longcandle(yf, state, sym, d1, now)
     if USH_MODE:
         return check_linked(yf, state, sym, d1, now)
     if PATTERN_MODE:
