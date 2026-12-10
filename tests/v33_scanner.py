@@ -63,6 +63,7 @@ USH_MODE = True
 USH_RVOL_MIN = 1.8
 USH_CONS_BARS = 8
 USH_MAX_RANGE = 3.5
+USH_MIN_DAYS = 1          # التجميع بالأيام: يوم أو يومين أو أسبوع أو شهر (أعلى وأقل سعر داخل 10%)
 PATTERN_MODE = True
 PT_MIN_BARS = 10          # الشموع المتراصة: 10 شموع على الأقل (30 دقيقة)
 PT_MAX_BARS = 40
@@ -1385,8 +1386,8 @@ def ush_analyze(df):
     middle, std = c.rolling(20).mean(), c.rolling(20).std()
     upper = middle + 2 * std
     boll = cc > float(upper.iloc[-1]) if pd.notna(upper.iloc[-1]) else False
-    breakout = (range_pct <= USH_MAX_RANGE and cc > prev_high * 1.001 and rvol >= USH_RVOL_MIN
-                and cc > co and body_pct >= 0.6)
+    breakout = (cc > prev_high * 1.001 and rvol >= USH_RVOL_MIN
+                and cc > co and body_pct >= 0.6)        # شرط التجميع صار بالأيام (في check_ush)
     pc = c.shift(1)
     tr = pd.concat([h - l, (h - pc).abs(), (l - pc).abs()], axis=1).max(axis=1)
     a = float(tr.rolling(14).mean().iloc[-1])
@@ -1416,6 +1417,14 @@ def check_ush(yf, state, sym, d1, now):
     r = ush_analyze(df)
     if not r:
         return 0
+    if r["breakout"]:
+        # التجميع بالأيام: السهم عرضي من يوم أو أكثر، والشمعة أول ما تطلع فوق قمته
+        days, d_hi, d_lo = daily_base(yf, sym)
+        today_bars = df[df.index.tz_convert(NY).date == nny.date()]
+        today_prev_hi = float(today_bars["High"].iloc[:-1].max()) if len(today_bars) > 1 else 0.0
+        r["breakout"] = (days >= USH_MIN_DAYS and r["price"] > d_hi * 1.001
+                         and today_prev_hi <= d_hi * 1.001)
+        r["days"], r["d_hi"], r["d_lo"] = days, d_hi, d_lo
     st = state["hunter"].setdefault("ush", {})
     t = time.time()
     old = st.get(sym, {})
@@ -1430,8 +1439,8 @@ def check_ush(yf, state, sym, d1, now):
             news = latest_news(yf, sym)
             send(f"🚀 بداية حركة {sym} | ${r['price']:.4f}", "\n".join([
                 f"السعر: ${r['price']:.4f}",
-                "📊 بداية اختراق التجميع",
-                f"RVOL: {r['rvol']:.2f}x | نطاق التجميع: {r['range']:.2f}% | قوة الشمعة: {r['body']:.2f}%",
+                f"📊 بداية اختراق التجميع — عرضي من {r['days']} {'يوم' if r['days'] == 1 else 'أيام'} بين ${r['d_lo']:.4f} و ${r['d_hi']:.4f} ({(r['d_hi'] / r['d_lo'] - 1) * 100:.1f}%)",
+                f"RVOL: {r['rvol']:.2f}x | قوة الشمعة: {r['body']:.2f}%",
                 f"Bollinger breakout: {'نعم' if r['bollinger'] else 'لا'}",
                 f"🛑 وقف الخسارة: ${r['stop']:.4f}",
                 f"🎯 الهدف الأول: ${r['target1']:.4f}",
