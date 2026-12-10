@@ -67,6 +67,9 @@ PT_BODY = 0.5             # الشمعة المتجاوزة: جسمها ≥ 50% 
 PT_VOL_X = 2.0            # وحجمها ≥ ضعف متوسط حجم الشموع المتراصة
 PT_MIN_DOLLARS = 20_000   # وسيولتها ≥ 20 ألف دولار (لما يتوفر الحجم)
 PT_ENTRY_BARS = 2         # الدخول: خلال الشمعتين اللي بعد المتجاوزة
+PT_MIN_PRICE = 0.50       # ما نرسل أسهم السنتات (إشارات وهمية)
+PT_BREAK = 1.0            # الشمعة المتجاوزة تسكّر فوق قمة النطاق بـ 1% على الأقل
+PT_PRE_UP = 3.0           # في البريماركت (بدون حجم): الشمعة طالعة 3% على الأقل
 PT_COOLDOWN_MIN = 90      # ما يتكرر التنبيه على نفس السهم قبل 90 دقيقة
 EARLY_MODE = True         # 🚀 MOMENTUM HUNTER PRO - EARLY EXPLOSION (1m مراقبة + 15m استراتيجية)
 E_MIN_RVOL = 1.8
@@ -1316,9 +1319,9 @@ def check_pattern(yf, state, sym, d1, now):
             vol_ok = bv >= bvol * PT_VOL_X and bv * bc >= PT_MIN_DOLLARS
         else:                                  # بريماركت بدون حجم: لازم صفقات في كل دقايق الشمعة وجسم 1% فأكثر
             mins = int(((d1.index >= closed.index[-1]) & (d1.index < closed.index[-1] + pd.Timedelta(minutes=BAR_MIN))).sum())
-            vol_ok = mins >= BAR_MIN and (bc / bo - 1) * 100 >= 1.0
-        if (small and bc > bo and bc > hi and (bc - bo) / rg >= PT_BODY and vol_ok
-                and MIN_PRICE <= bc < MAX_PRICE):
+            vol_ok = mins >= BAR_MIN and (bc / bo - 1) * 100 >= PT_PRE_UP
+        if (small and bc > bo and bc >= hi * (1 + PT_BREAK / 100) and (bc - bo) / rg >= PT_BODY and vol_ok
+                and PT_MIN_PRICE <= bc < MAX_PRICE):
             with _lock:
                 ps["pt_alert"] = bar_t
                 ps["pt_t"] = time.time()
