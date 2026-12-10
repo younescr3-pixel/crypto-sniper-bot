@@ -63,17 +63,18 @@ USH_MODE = True
 USH_RVOL_MIN = 1.8
 USH_CONS_BARS = 8
 USH_MAX_RANGE = 3.5
-# ===== 🕯️ الشمعة الطويلة الطالعة من تجميع (3 دقايق) =====
+# ===== 🕯️ الشمعة الطويلة الكبيرة الطالعة من تجميع (فريم 15 دقيقة) =====
+LC_TF = 15                # فريم 15 دقيقة
 LONG_MODE = True
-LC_BOX_MIN = 10           # التجميع: 10 شموع على الأقل (30 دقيقة)
+LC_BOX_MIN = 12           # التجميع: 12 شمعة 15 دقيقة على الأقل (3 ساعات)
 LC_BOX_MAX_BARS = 60
-LC_BOX_PCT = 3.0          # التجميع كله داخل 3%
+LC_BOX_PCT = 4.0          # التجميع كله داخل 4%
 LC_SMALL = 0.5            # شموع التجميع صغيرة: متوسط طولها ≤ نص عرض التجميع
-LC_BODY_X = 3.0           # الشمعة الطويلة: جسمها ≥ 3× متوسط أجسام آخر 20 شمعة
-LC_MIN_UP = 2.0           # وطالعة 2% أو أكثر من افتتاحها
+LC_BODY_X = 2.5           # الشمعة الطويلة: جسمها ≥ 2.5× متوسط طول الشمعة (ATR)
+LC_MIN_UP = 5.0           # وطالعة 5% أو أكثر من افتتاحها
 LC_VOL_X = 2.0            # وحجمها ≥ ضعف حجم شموع التجميع
 LC_MIN_DOLLARS = 20_000
-LC_PRE_UP = 3.0           # البريماركت (بدون حجم): 3% أو أكثر وصفقات كل دقيقة
+LC_PRE_UP = 7.0           # البريماركت (بدون حجم): 7% أو أكثر وصفقات كل دقيقة
 LC_MIN_PRICE = 0.50
 LC_COOLDOWN_MIN = 90
 LINK_WINDOW_MIN = 30      # الكسر يُحسب خلال أول 30 دقيقة من أول ما طلع فوق قمة التجميع اليوم
@@ -1574,11 +1575,12 @@ def check_longcandle(yf, state, sym, d1, now):
     d1 = d1.dropna(subset=["Close"])
     if len(d1) < 60 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
         return 0
-    _, d = to_bars(d1)
-    if len(d) < LC_BOX_MIN + 22:
+    d = d1.resample(f"{LC_TF}min", label="left", closed="left").agg(
+        {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna(subset=["Close"])
+    if len(d) < LC_BOX_MIN + 16:
         return 0
     elapsed = (now - d.index[-1].to_pydatetime()).total_seconds()
-    if elapsed < MIN_BAR_SEC or elapsed >= BAR_MIN * 60:
+    if elapsed < 60 or elapsed >= LC_TF * 60:
         return 0                                   # لازم شمعة حية تتكوّن
     lv = d.iloc[-1]
     o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
@@ -1588,8 +1590,7 @@ def check_longcandle(yf, state, sym, d1, now):
     if time.time() - ps.get("lc_t", 0) < LC_COOLDOWN_MIN * 60:
         return 0
     closed = d.iloc[:-1]
-    bodies = (closed["Close"] - closed["Open"]).abs().iloc[-20:]
-    avg_body = max(float(bodies.mean()), c * 0.0005)
+    avg_body = max(float(atr(closed, 14).iloc[-1]), c * 0.002)        # متوسط طول الشمعة الكامل
     body = c - o
     if body < avg_body * LC_BODY_X or (c / o - 1) * 100 < LC_MIN_UP:
         return 0
@@ -1605,7 +1606,7 @@ def check_longcandle(yf, state, sym, d1, now):
     if float((box["High"] - box["Low"]).mean()) > (hi - lo) * LC_SMALL + 1e-9:
         return 0
     bvol = float(box["Volume"].mean())
-    pv = v * BAR_MIN * 60 / elapsed
+    pv = v * LC_TF * 60 / elapsed
     if bvol > 0:
         if pv < bvol * LC_VOL_X or pv * c < LC_MIN_DOLLARS:
             return 0
@@ -1622,9 +1623,9 @@ def check_longcandle(yf, state, sym, d1, now):
     news = latest_news(yf, sym)
     stop = lo * 0.995
     risk = max(c - stop, c * 0.005)
-    send(f"🕯️ شمعة طويلة من تجميع {sym} | {fp(c)}", "\n".join([
-        f"🕯️ شمعة خضراء طويلة: {(c / o - 1) * 100:+.1f}% — جسمها {body / avg_body:.0f}× الشموع العادية",
-        f"📦 طالعة من تجميع {k * BAR_MIN} دقيقة بين {fp(lo)} — {fp(hi)} ({(hi / lo - 1) * 100:.1f}%)",
+    send(f"🕯️ شمعة طويلة كبيرة (15m) من تجميع {sym} | {fp(c)}", "\n".join([
+        f"🕯️ شمعة خضراء طويلة: {(c / o - 1) * 100:+.1f}% — جسمها {body / avg_body:.1f}× متوسط طول الشمعة",
+        f"📦 طالعة من تجميع {k * LC_TF / 60:.1f} ساعة بين {fp(lo)} — {fp(hi)} ({(hi / lo - 1) * 100:.1f}%)",
         vol_txt,
         f"💰 السعر: {fp(c)} (فتحت {fp(o)} — لها {int(elapsed)} ثانية)",
         f"🛑 الوقف: {fp(stop)} ({(stop / c - 1) * 100:.1f}%) تحت التجميع",
