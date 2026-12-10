@@ -15,7 +15,7 @@ MAX_EXT = 3.0        # Max ATR from EMA20
 BAR_MIN = 3          # فريم 3 دقايق (يتبنى من شموع الدقيقة)
 # ===== الأسهم =====
 MIN_PRICE = 0.01
-MAX_PRICE = 5.00
+MAX_PRICE = 9.99        # US STOCK EXPLOSION HUNTER: تحت 10$
 MAX_START_PRICE = MAX_PRICE
 MAX_MCAP = 10 ** 15   # كل الأسهم تحت 5$ بدون حد للقيمة السوقية
 SCAN_EVERY_SEC = 15  # يفحص الشمعة وهي تتكوّن كل 15 ثانية
@@ -58,6 +58,11 @@ B_NEAR_BOT = 2.5
 B_MAX_RSI = 52.0
 B_ATR_LEN, B_SL_MULT = 14, 1.2
 # ===== 📐 نموذج: شموع متراصة ← شمعة متجاوزة (تنبيه) ← بداية الشمعة المنفجرة (دخول) — فريم 3 دقايق =====
+# ===== 🇺🇸 US STOCK EXPLOSION HUNTER (5m) — نفس الكود اللي أرسلته =====
+USH_MODE = True
+USH_RVOL_MIN = 1.8
+USH_CONS_BARS = 8
+USH_MAX_RANGE = 3.5
 PATTERN_MODE = True
 PT_MIN_BARS = 10          # الشموع المتراصة: 10 شموع على الأقل (30 دقيقة)
 PT_MAX_BARS = 40
@@ -1360,7 +1365,104 @@ def check_pattern(yf, state, sym, d1, now):
             ], sym, news, 5, "green_circle")
             n += 1
     return n
+def ush_analyze(df):
+    """نفس دالة analyze في الكود"""
+    if len(df) < 25:
+        return None
+    o, h, l, c, v = (df[k].astype(float) for k in ("Open", "High", "Low", "Close", "Volume"))
+    price = float(c.iloc[-1])
+    if not MIN_PRICE < price < MAX_PRICE:
+        return None
+    co, cl, cc, cv = float(o.iloc[-1]), float(l.iloc[-1]), float(c.iloc[-1]), float(v.iloc[-1])
+    prev_high = float(h.iloc[-(USH_CONS_BARS + 1):-1].max())
+    prev_low = float(l.iloc[-(USH_CONS_BARS + 1):-1].min())
+    avg_volume = float(v.iloc[-21:-1].mean())
+    if avg_volume <= 0:
+        return None
+    rvol = cv / avg_volume
+    range_pct = (prev_high - prev_low) / max(prev_low, 0.0001) * 100
+    body_pct = abs(cc - co) / max(co, 0.0001) * 100
+    middle, std = c.rolling(20).mean(), c.rolling(20).std()
+    upper = middle + 2 * std
+    boll = cc > float(upper.iloc[-1]) if pd.notna(upper.iloc[-1]) else False
+    breakout = (range_pct <= USH_MAX_RANGE and cc > prev_high * 1.001 and rvol >= USH_RVOL_MIN
+                and cc > co and body_pct >= 0.6)
+    pc = c.shift(1)
+    tr = pd.concat([h - l, (h - pc).abs(), (l - pc).abs()], axis=1).max(axis=1)
+    a = float(tr.rolling(14).mean().iloc[-1])
+    if not np.isfinite(a) or a <= 0:
+        return None
+    stop = min(prev_low, cl - 0.15 * a)
+    risk = price - stop
+    if risk <= 0 or risk / price > 0.08:
+        return None
+    return {"price": price, "high": prev_high, "low": prev_low, "rvol": rvol, "range": range_pct, "body": body_pct,
+            "stop": stop, "target1": price + risk * 1.5, "target2": price + risk * 2.5, "target3": price + risk * 3.0,
+            "breakout": breakout, "bollinger": boll}
+def check_ush(yf, state, sym, d1, now):
+    d1 = d1.dropna(subset=["Close"])
+    if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+        return 0
+    et = d1.index.tz_convert(NY)
+    m = et.hour * 60 + et.minute
+    rth = d1[(m >= 9 * 60 + 30) & (m < 16 * 60)]                    # yf.download بدون prepost
+    if not len(rth):
+        return 0
+    df = rth.resample("5min", label="left", closed="left").agg(
+        {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+    r = ush_analyze(df)
+    if not r:
+        return 0
+    st = state["hunter"].setdefault("ush", {})
+    t = time.time()
+    old = st.get(sym, {})
+    n = 0
+    tail = lambda: [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
+    if r["breakout"]:
+        if old.get("stage") != 1 or t - old.get("time", 0) > 1800:
+            with _lock:
+                st[sym] = {"stage": 1, "time": t, "breakout_price": r["price"], "stop": r["stop"]}
+                state["watch"][sym] = t
+            find_exchange(yf, sym)
+            news = latest_news(yf, sym)
+            send(f"🚀 بداية حركة {sym} | ${r['price']:.4f}", "\n".join([
+                f"السعر: ${r['price']:.4f}",
+                "📊 بداية اختراق التجميع",
+                f"RVOL: {r['rvol']:.2f}x | نطاق التجميع: {r['range']:.2f}% | قوة الشمعة: {r['body']:.2f}%",
+                f"Bollinger breakout: {'نعم' if r['bollinger'] else 'لا'}",
+                f"🛑 وقف الخسارة: ${r['stop']:.4f}",
+                f"🎯 الهدف الأول: ${r['target1']:.4f}",
+                f"🎯 الهدف الثاني: ${r['target2']:.4f}",
+                f"🎯 الهدف الثالث: ${r['target3']:.4f}",
+                "", news_line(news),
+                "⚠️ إشارة مبكرة وليست توصية شراء.",
+            ] + tail()), click=chart(sym), priority=5, tags=["rocket"])
+            n += 1
+    elif old.get("stage") == 1:
+        bp = old.get("breakout_price", 0)
+        if r["price"] > bp and r["price"] > r["low"] and r["rvol"] >= 1.2:
+            with _lock:
+                st[sym]["stage"] = 2
+                st[sym]["confirm_time"] = t
+            news = latest_news(yf, sym)
+            send(f"🟢 تأكيد حركة {sym} | ${r['price']:.4f}", "\n".join([
+                "🟢 انتبه شمعة ثانية احتمال دخول",
+                f"السعر الحالي: ${r['price']:.4f}",
+                f"تأكيد استمرار الحركة فوق: ${bp:.4f}",
+                f"RVOL: {r['rvol']:.2f}x",
+                f"🛑 الوقف: ${old['stop']:.4f}",
+                f"🎯 الهدف الأول: ${r['target1']:.4f}",
+                f"🎯 الهدف الثاني: ${r['target2']:.4f}",
+                "", news_line(news),
+                "⚠️ انتبه: التأكيد لا يضمن استمرار الصعود.",
+            ] + tail()), click=chart(sym), priority=5, tags=["green_circle"])
+            n += 1
+    if sym in st and (r["price"] < st[sym].get("stop", 0) or t - st[sym].get("time", t) > 3600):
+        st.pop(sym, None)
+    return n
 def check_pine(yf, state, sym, d1, now):
+    if USH_MODE:
+        return check_ush(yf, state, sym, d1, now)
     if PATTERN_MODE:
         return check_pattern(yf, state, sym, d1, now)
     if EARLY_MODE:
