@@ -63,6 +63,8 @@ USH_MODE = True
 USH_RVOL_MIN = 1.8
 USH_CONS_BARS = 8
 USH_MAX_RANGE = 3.5
+LINK_WINDOW_MIN = 30      # الكسر يُحسب خلال أول 30 دقيقة من أول ما طلع فوق قمة التجميع اليوم
+LINK_T3_AFTER_T2_MIN = 90 # تنبيه 3 لازم يجي بعد تنبيه 2 على نفس السهم خلال 90 دقيقة
 USH_MIN_DAYS = 1          # التجميع بالأيام: يوم أو يومين أو أسبوع أو شهر (أعلى وأقل سعر داخل 10%)
 PATTERN_MODE = True
 PT_MIN_BARS = 10          # الشموع المتراصة: 10 شموع على الأقل (30 دقيقة)
@@ -1472,9 +1474,91 @@ def check_ush(yf, state, sym, d1, now):
     if sym in st and (r["price"] < st[sym].get("stop", 0) or t - st[sym].get("time", t) > 3600):
         st.pop(sym, None)
     return n
+def check_linked(yf, state, sym, d1, now):
+    """الربط: تنبيه 2 = WL دخول مبكر وهو طالع من تجميع أيام | تنبيه 3 = كودك يأكد كسر قمة التجميع"""
+    d1 = d1.dropna(subset=["Close"])
+    if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+        return 0
+    nny = now.astimezone(NY)
+    if nny.weekday() >= 5 or not (9 * 60 + 30 <= nny.hour * 60 + nny.minute < 16 * 60):
+        return 0
+    et = d1.index.tz_convert(NY)
+    m = et.hour * 60 + et.minute
+    rth = d1[(m >= 9 * 60 + 30) & (m < 16 * 60)]
+    if not len(rth) or rth.index[-1].tz_convert(NY).date() != nny.date():
+        return 0
+    price = float(rth["Close"].iloc[-1])
+    if not (MIN_PRICE < price < MAX_PRICE):
+        return 0
+    lk = state["hunter"].setdefault("link", {})
+    rec = lk.setdefault(sym, {})
+    today = str(nny.date())
+    if rec.get("day") != today:
+        rec.clear(); rec["day"] = today
+    t = time.time()
+    tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيt الرياض — {session_name()}".replace("بتوقيt", "بتوقيت")]
+    today_rth = rth[rth.index.tz_convert(NY).date == nny.date()]
+    early_hi = today_rth[today_rth.index < pd.Timestamp(now) - pd.Timedelta(minutes=LINK_WINDOW_MIN)]
+    early_hi = float(early_hi["High"].max()) if len(early_hi) else 0.0
+    base = None
+    def get_base():
+        days, d_hi, d_lo = daily_base(yf, sym)
+        ok = days >= USH_MIN_DAYS and d_hi > 0 and early_hi <= d_hi * 1.001
+        return (days, d_hi, d_lo) if ok else None
+    n = 0
+    # ===== 🟢 تنبيه 2: WL دخول مبكر =====
+    if "t2" not in rec:
+        _, d3 = to_bars(d1)
+        if len(d3) >= 60:
+            L, r_last, vx = pine_signals(d3)
+            if L:
+                base = get_base()
+                if base and base[1] * 0.98 <= price <= base[1] * 1.08:
+                    days, d_hi, d_lo = base
+                    rk = float(atr(d3, 14).iloc[-1]) * STOP_ATR
+                    with _lock:
+                        rec["t2"] = t
+                        state["watch"][sym] = t
+                    find_exchange(yf, sym)
+                    news = latest_news(yf, sym)
+                    send(f"🟢 تنبيه 2 — دخول مبكر {sym} | ${price:.4f}", "\n".join([
+                        f"⚡ مؤشر WL أعطى دخول والسهم طالع من التجميع",
+                        f"📦 تجميع عرضي من {days} {'يوم' if days == 1 else 'أيام'} بين ${d_lo:.4f} و ${d_hi:.4f} ({(d_hi / d_lo - 1) * 100:.1f}%)",
+                        f"📊 الحجم {vx:.1f}× | RSI {r_last:.0f}",
+                        f"🛑 الوقف: ${price - rk:.4f} ({-rk / price * 100:.1f}%)",
+                        f"🎯 الهدف الأول: ${price + rk:.4f}",
+                        f"🎯 الهدف الثاني: ${price + 2 * rk:.4f}",
+                        "⏳ ننتظر تنبيه 3 يأكد الكسر",
+                        "", news_line(news),
+                    ] + tail), click=chart(sym), priority=5, tags=["green_circle"])
+                    n += 1
+    # ===== 🚀 تنبيه 3: كودك يأكد كسر قمة التجميع =====
+    if "t2" in rec and "t3" not in rec and t - rec["t2"] <= LINK_T3_AFTER_T2_MIN * 60:
+        df = rth.resample("5min", label="left", closed="left").agg(
+            {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}).dropna()
+        r = ush_analyze(df)
+        if r and r["breakout"]:
+            base = base or get_base()
+            if base and r["price"] > base[1] * 1.001:
+                days, d_hi, d_lo = base
+                with _lock:
+                    rec["t3"] = t
+                news = latest_news(yf, sym)
+                send(f"🚀 تنبيه 3 — تأكيد الكسر {sym} | ${r['price']:.4f}", "\n".join([
+                    f"📊 كسر قمة التجميع ${d_hi:.4f} بشمعة قوية",
+                    f"RVOL: {r['rvol']:.2f}x | قوة الشمعة: {r['body']:.2f}% | Bollinger: {'نعم' if r['bollinger'] else 'لا'}",
+                    f"🛑 وقف الخسارة: ${r['stop']:.4f}",
+                    f"🎯 الهدف الأول: ${r['target1']:.4f}",
+                    f"🎯 الهدف الثاني: ${r['target2']:.4f}",
+                    f"🎯 الهدف الثالث: ${r['target3']:.4f}",
+                    "", news_line(news),
+                    "⚠️ إشارة وليست توصية شراء.",
+                ] + tail), click=chart(sym), priority=5, tags=["rocket"])
+                n += 1
+    return n
 def check_pine(yf, state, sym, d1, now):
     if USH_MODE:
-        return check_ush(yf, state, sym, d1, now)
+        return check_linked(yf, state, sym, d1, now)
     if PATTERN_MODE:
         return check_pattern(yf, state, sym, d1, now)
     if EARLY_MODE:
