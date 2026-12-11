@@ -1811,8 +1811,9 @@ def check_cand(yf, state, sym, d1, now):
             ] + tail), click=chart(sym), priority=5, tags=["rocket"])
             n += 1
         return n
+    since = tday[tday.index >= pd.Timestamp(al["run"], unit="s", tz="UTC").floor("1min")]
     with _lock:
-        al["peak"] = max(al.get("peak", p), float(tday["High"].max()))
+        al["peak"] = max(al.get("peak", p), float(since["High"].max()) if len(since) else p)   # القمة بعد التنبيه بس
     peak = al["peak"]
     if "double" not in al and p >= pc * 2:
         al["double"] = time.time()
