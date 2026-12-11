@@ -124,6 +124,7 @@ jobs:
           LQ_MIN_PRICE = 0.50
           LQ_DRY = 0.30             # خروج: 3 شموع ورا بعض حجمها < 30% من حجم شمعة الدخول
           LQ_DRY_BARS = 3
+          LQ_BE_UP = 3.0            # لو صار رابح 3% ← الوقف يرتفع على سعر الدخول
           LQ_COOLDOWN_MIN = 120
           # ===== 🎯 بوت المرشحين (مبني على تحليل 1,157 سهم طار +100% في سنتين) =====
           CAND_MODE = True
@@ -1928,25 +1929,30 @@ jobs:
                   after = closed[closed.index > pd.Timestamp(pos["bar"], unit="s", tz="UTC")]
                   p = float(d["Close"].iloc[-1])
                   pos["peak"] = max(pos.get("peak", pos["e"]), float(d["High"].iloc[-1]))
+                  if pos["peak"] >= pos["e"] * (1 + LQ_BE_UP / 100) and pos["stop"] < pos["e"]:
+                      pos["stop"], pos["be"] = pos["e"], True       # 🛡️ صار رابح 3% ← الوقف على سعر الدخول
                   why = None
                   if len(after):
                       lc = after.iloc[-1]
                       if float(lc["Close"]) < pos["stop"]:
-                          why = f"🛑 سكّر تحت قاع شمعة الدخول {fp(pos['stop'])}"
+                          why, ttl = ((f"🛡️ كان رابح 3%+ ورجع تحت سعر الدخول {fp(pos['stop'])} — اطلع قبل ما تكبر الخسارة", "🛡️ خروج — رجع لسعر الدخول")
+                                      if pos.get("be") else
+                                      (f"🛑 سكّر تحت قاع شمعة الدخول {fp(pos['stop'])}", "🛑 خروج — ضرب الوقف"))
                       elif float(lc["Close"]) < float(lc["Open"]) and float(lc["Volume"]) > pos["v"]:
-                          why = f"🔻 شمعة حمراء حجمها أكبر من سيولة الدخول — البايع صار أقوى"
+                          why, ttl = "🔻 شمعة حمراء حجمها أكبر من سيولة الدخول — البايع صار أقوى", "🔻 خروج — بيع قوي"
                       elif len(after) >= LQ_DRY_BARS:
                           last = after.iloc[-LQ_DRY_BARS:]
                           dry = bool((last["Volume"] < pos["v"] * LQ_DRY).all())
                           no_hi = float(last["High"].max()) <= float(after["High"].iloc[:-LQ_DRY_BARS].max() if len(after) > LQ_DRY_BARS else pos["e_hi"])
-                          if dry and no_hi:
+                          if dry and no_hi and p >= pos["e"] * 1.01:   # نشفت السيولة وأنت رابح 1%+ بس
+                              ttl = "🔴 خروج — ضعفت السيولة وأنت رابح"
                               why = f"💧 السيولة نشفت — {LQ_DRY_BARS} شموع حجمها أقل من {LQ_DRY * 100:.0f}% من سيولة الدخول وما فيه قمة جديدة"
                   if why and pos.get("seen_bar") != int(closed.index[-1].timestamp()):
                       with _lock:
                           pos["open"] = False
                           pos["seen_bar"] = int(closed.index[-1].timestamp())
                       g = (p / pos["e"] - 1) * 100
-                      send(f"🔴 خروج {sym} — ضعفت السيولة | {fp(p)} ({g:+.1f}%)", "\n".join([
+                      send(ttl.replace("خروج —", f"خروج {sym} —") + f" | {fp(p)} ({g:+.1f}%)", "\n".join([
                           why,
                           f"↩️ هذا خروج لتنبيه 💧 دخول {sym} الساعة {datetime.fromtimestamp(pos['t'], RIYADH).strftime('%H:%M')}",
                           f"💰 الدخول {fp(pos['e'])} ← الحين {fp(p)} ({g:+.1f}%) | القمة {fp(pos['peak'])} ({(pos['peak'] / pos['e'] - 1) * 100:+.1f}%)",
