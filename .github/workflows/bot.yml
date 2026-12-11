@@ -105,6 +105,17 @@ jobs:
           USH_RVOL_MIN = 1.8
           USH_CONS_BARS = 8
           USH_MAX_RANGE = 3.5
+          # ===== 🎯 بوت المرشحين (مبني على تحليل 1,157 سهم طار +100% في سنتين) =====
+          CAND_MODE = True
+          CA_FROM_HIGH = -80.0      # منهار: نازل 80% أو أكثر عن أعلى سعر في سنة
+          CA_PRIOR_RUN = 1.5        # طار قبل: يوم وصل 1.5× إغلاق اللي قبله خلال 6 شهور
+          CA_RVOL_PREV = 2.0        # حجم أمس ≥ ضعف المعتاد
+          CA_FLOAT_MAX = 20e6       # فلوت أقل من 20 مليون (نقاط زيادة تحت 10M و 5M)
+          CA_LIST_N = 15            # كم سهم يرسل في القائمة
+          CA_WATCH_N = 40           # كم سهم يراقب
+          CA_RUN_UP = 20.0          # 🚀 تنبيه: طلع 20% أو أكثر عن إغلاق أمس
+          CA_ACT_MIN = 4            # وفيه صفقات في 4 من آخر 5 دقايق
+          CA_TRAIL = 15.0           # 🔴 جني ربح: نزل 15% من القمة بعد التنبيه
           # ===== 🕯️ الشمعة الطويلة الكبيرة الطالعة من تجميع (فريم 15 دقيقة) =====
           LC_TF = 15                # فريم 15 دقيقة
           LONG_MODE = True
@@ -1705,7 +1716,143 @@ jobs:
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
               ]), click=chart(sym), priority=5, tags=["candle"])
               return 1
+          def build_candidates(yf, state):
+              """🌙 قائمة المرشحين: فلوت صغير + منهار + طار قبل + حجم أمس"""
+              day = str(datetime.now(NY).date())
+              cs = state["hunter"].setdefault("cand", {})
+              if cs.get("day") == day and cs.get("list"):
+                  return
+              uni = []
+              for _ in range(30):
+                  uni = list(_cache.get("broad") or [])
+                  if uni:
+                      break
+                  time.sleep(10)
+              if not uni:
+                  return
+              log(f"🎯 بناء المرشحين من {len(uni)} سهم")
+              pre = []
+              for k in range(0, len(uni), 200):
+                  chunk = uni[k:k + 200]
+                  try:
+                      data = yf.download(chunk, period="1y", interval="1d", group_by="ticker", auto_adjust=False,
+                                         progress=False, threads=True)
+                  except Exception as e:
+                      log(f"cand dl fail: {e}"); continue
+                  for sym in chunk:
+                      try:
+                          df = (data[sym] if isinstance(data.columns, pd.MultiIndex) else data).dropna()
+                      except Exception:
+                          continue
+                      if len(df) < 60:
+                          continue
+                      et_last = df.index[-1].date() if hasattr(df.index[-1], "date") else None
+                      if str(et_last) == day:
+                          df = df.iloc[:-1]                  # نستخدم الأيام المكتملة بس
+                      if len(df) < 60:
+                          continue
+                      h, c, v = (df[x].values.astype(float) for x in ("High", "Close", "Volume"))
+                      pc = c[-1]
+                      if not (MIN_PRICE <= pc < MAX_PRICE):
+                          continue
+                      from_high = (pc / max(h[-250:].max(), 1e-9) - 1) * 100
+                      prior = any(h[j] / c[j - 1] >= CA_PRIOR_RUN for j in range(max(1, len(c) - 120), len(c)) if c[j - 1] > 0)
+                      rv = v[-1] / max(float(np.mean(v[-21:-1])), 1)
+                      score = int(from_high <= CA_FROM_HIGH) + int(prior) + int(rv >= CA_RVOL_PREV)
+                      if score >= 2:
+                          pre.append((score, float(rv), sym, {"pc": float(pc), "from_high": float(from_high), "prior": bool(prior), "rv": float(rv)}))
+                  time.sleep(1)
+              pre.sort(key=lambda x: (x[0], x[1]), reverse=True)
+              out = []
+              for score, rv, sym, info in pre[:150]:
+                  fl = float_shares(yf, sym)
+                  if not fl or fl > CA_FLOAT_MAX:
+                      continue
+                  score += 1 + int(fl < 10e6) + int(fl < 5e6)    # الفلوت أقوى علامة
+                  info.update(float=fl, score=int(score))
+                  out.append((score, rv, sym, info))
+              out.sort(key=lambda x: (x[0], x[1]), reverse=True)
+              lst = {sym: info for _, _, sym, info in out[:CA_WATCH_N]}
+              with _lock:
+                  cs.clear()
+                  cs.update(day=day, list=lst, alerted={}, built=time.time())
+              log(f"🎯 مرشحين: {len(lst)}")
+              if not lst:
+                  return
+              fm = lambda x: f"{x / 1e6:.1f}M"
+              lines = []
+              for n, (sym, i) in enumerate(list(lst.items())[:CA_LIST_N], 1):
+                  lines.append(f"{n}. {sym} — {fp(i['pc'])} | {'⭐' * min(i['score'], 6)}\n"
+                               f"   🔢 فلوت {fm(i['float'])} | 📉 {i['from_high']:.0f}% عن القمة"
+                               + (" | 🔁 طار قبل" if i["prior"] else "") + (f" | 📊 حجم أمس {i['rv']:.1f}×" if i["rv"] >= CA_RVOL_PREV else ""))
+              lines += ["", f"👀 أراقب {len(lst)} سهم — لو واحد منهم طلع {CA_RUN_UP:.0f}%+ يجيك 🚀",
+                        "⚠️ أغلبهم ما بيطيرون — القائمة ترفع الاحتمال بس"]
+              send(f"🌙 مرشحين اليوم ({len(lst)})", "\n".join(lines), priority=4, tags=["crystal_ball"])
+          def cand_loop(yf, state, stop_at):
+              while time.time() < stop_at:
+                  try:
+                      build_candidates(yf, state)
+                  except Exception as e:
+                      log(f"cand build error: {e}")
+                  time.sleep(600)
+          def check_cand(yf, state, sym, d1, now):
+              cs = state["hunter"].get("cand") or {}
+              info = (cs.get("list") or {}).get(sym)
+              if not info:
+                  return 0
+              d1 = d1.dropna(subset=["Close"])
+              if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+                  return 0
+              et = d1.index.tz_convert(NY)
+              tday = d1[et.date == now.astimezone(NY).date()]
+              if not len(tday):
+                  return 0
+              p, pc = float(tday["Close"].iloc[-1]), info["pc"]
+              chg = (p / pc - 1) * 100
+              al = cs.setdefault("alerted", {}).setdefault(sym, {})
+              tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
+              act = int((d1.index > d1.index[-1] - pd.Timedelta(minutes=5)).sum())
+              n = 0
+              if "run" not in al:
+                  if chg >= CA_RUN_UP and act >= CA_ACT_MIN:
+                      with _lock:
+                          al.update(run=time.time(), entry=p, peak=p)
+                          state["watch"][sym] = time.time()
+                      find_exchange(yf, sym)
+                      news = latest_news(yf, sym)
+                      stop = max(pc * 1.10, p * 0.85)
+                      send(f"🚀 مرشح يطير — {sym} {chg:+.0f}% | {fp(p)}", "\n".join([
+                          f"📈 {chg:+.1f}% عن إغلاق أمس {fp(pc)} — وفيه صفقات متواصلة ({act} من آخر 5 دقايق)",
+                          f"🔢 فلوت {info['float'] / 1e6:.1f}M | 📉 {info['from_high']:.0f}% عن القمة"
+                          + (" | 🔁 طار قبل" if info["prior"] else "") + f" | {'⭐' * min(info['score'], 6)}",
+                          f"🛑 وقف مقترح: {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
+                          f"🎯 يجيك تنبيه لو وصل +100% ({fp(pc * 2)})، و🔴 لو نزل {CA_TRAIL:.0f}% من القمة",
+                          "⚠️ هالأسهم ترجع بسرعة — جني الربح مهم",
+                          "", news_line(news),
+                      ] + tail), click=chart(sym), priority=5, tags=["rocket"])
+                      n += 1
+                  return n
+              with _lock:
+                  al["peak"] = max(al.get("peak", p), float(tday["High"].max()))
+              peak = al["peak"]
+              if "double" not in al and p >= pc * 2:
+                  al["double"] = time.time()
+                  send(f"🎯 {sym} وصل +100% | {fp(p)}", "\n".join([
+                      f"💰 من تنبيه 🚀 عند {fp(al['entry'])} ← الحين {fp(p)} ({(p / al['entry'] - 1) * 100:+.0f}%)",
+                      "💡 فكر تجني جزء من الربح",
+                  ] + tail), click=chart(sym), priority=5, tags=["dart"])
+                  n += 1
+              if "exit" not in al and peak > al["entry"] * 1.05 and p <= peak * (1 - CA_TRAIL / 100):
+                  al["exit"] = time.time()
+                  send(f"🔴 جني ربح {sym} — نزل {CA_TRAIL:.0f}% من القمة | {fp(p)}", "\n".join([
+                      f"📉 القمة {fp(peak)} ← الحين {fp(p)}",
+                      f"💰 من تنبيه 🚀 عند {fp(al['entry'])}: {(p / al['entry'] - 1) * 100:+.0f}% | من القمة: {(p / peak - 1) * 100:.0f}%",
+                  ] + tail), click=chart(sym), priority=5, tags=["red_circle"])
+                  n += 1
+              return n
           def check_pine(yf, state, sym, d1, now):
+              if CAND_MODE:
+                  return check_cand(yf, state, sym, d1, now)
               if LONG_MODE:
                   return check_longcandle(yf, state, sym, d1, now)
               if USH_MODE:
@@ -1977,6 +2124,8 @@ jobs:
                   time.sleep(max(0, wait - datetime.now(timezone.utc).second + 2))
               threading.Thread(target=broad_loop, args=(yf, state, end_at - 60), daemon=True).start()
               threading.Thread(target=news_loop, args=(yf, state, end_at - 60), daemon=True).start()
+              if CAND_MODE:
+                  threading.Thread(target=cand_loop, args=(yf, state, end_at - 60), daemon=True).start()
               while time.time() < end_at - 40:
                   if not session(datetime.now(timezone.utc)):
                       log("السوق مقفل")
