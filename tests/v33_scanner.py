@@ -71,6 +71,12 @@ EX_ON_DOLLARS = 20_000    # سيولة الليل ≥ 20 ألف $ (الليل أ
 EX_LIST_N = 15
 EX_AH_AT = (20, 20)       # الأفتر ماركت ينتهي 8:00 مساءً نيويورك ← نرسل 8:20 (4:20 فجر الرياض)
 EX_ON_AT = (4, 20)        # الليل ينتهي 4:00 فجر نيويورك ← نرسل 4:20 (12:20 ظهر الرياض)
+# ===== 🌆 تنبيه لحظي في الأفتر ماركت (أسعار ياهو) — شمعة قوية بس =====
+AH_LIVE = True
+AH_CANDLE_UP = 5.0        # شمعة 3 دقايق خضراء طالعة 5% أو أكثر
+AH_TOP = 0.7              # وتسكّر في أعلى 30% منها
+AH_FROM_CLOSE = 10.0      # والسعر فوق إغلاق الجلسة الرسمية بـ 10% أو أكثر
+AH_MIN_PRICE = 0.50
 # ===== 💧 صائد السيولة من القيعان والدعوم (فريم 3 دقايق) =====
 LIQ_MODE = True
 LQ_NEAR_SUP = 3.0         # السعر قريب من الدعم (قاع اليوم أو قاع آخر 5 أيام) داخل 3%
@@ -2091,9 +2097,59 @@ def ext_lists_loop(yf, state, stop_at, save):
         except Exception as e:
             log(f"ext lists error: {e}")
         time.sleep(120)
+def check_ah(yf, state, sym, d1, now):
+    """🌆 شمعة قوية في الأفتر ماركت — ياهو (أسعار شبه فورية بدون حجم)"""
+    nny = now.astimezone(NY)
+    if nny.weekday() >= 5 or not (16 * 60 <= nny.hour * 60 + nny.minute < 20 * 60):
+        return 0
+    d1 = d1.dropna(subset=["Close"])
+    if len(d1) < 30 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+        return 0
+    ah = state["hunter"].setdefault("ah_live", {})
+    today = str(nny.date())
+    if ah.get("_day") != today:
+        ah.clear(); ah["_day"] = today
+    if sym in ah:
+        return 0
+    et = d1.index.tz_convert(NY)
+    m = et.hour * 60 + et.minute
+    tday = et.date == nny.date()
+    rth = d1[tday & (m >= 9 * 60 + 30) & (m < 16 * 60)]
+    aft = d1[tday & (m >= 16 * 60)]
+    if not len(rth) or len(aft) < 3:
+        return 0
+    close = float(rth["Close"].iloc[-1])
+    _, d = to_bars(aft)
+    if not len(d):
+        return 0
+    lv = d.iloc[-1]
+    o, h, l, c = (float(lv[k]) for k in ("Open", "High", "Low", "Close"))
+    rg = max(h - l, 1e-9)
+    elapsed = (now - d.index[-1].to_pydatetime()).total_seconds()
+    mins = int((aft.index >= d.index[-1]).sum())             # كم دقيقة فيها صفقات داخل الشمعة
+    need = min(BAR_MIN, int(elapsed // 60) + 1)
+    if not (AH_MIN_PRICE <= c < MAX_PRICE) or c <= o:
+        return 0
+    up, chg = (c / o - 1) * 100, (c / close - 1) * 100
+    if up < AH_CANDLE_UP or (c - l) / rg < AH_TOP or chg < AH_FROM_CLOSE or mins < need:
+        return 0
+    with _lock:
+        ah[sym] = time.time()
+        state["watch"][sym] = time.time()
+    find_exchange(yf, sym)
+    news = latest_news(yf, sym)
+    send(f"🌆 شمعة قوية في الأفتر — {sym} {chg:+.0f}% | {fp(c)}", "\n".join([
+        f"🕯️ شمعة 3 دقايق {up:+.1f}% (من {fp(o)} إلى {fp(c)}) — صفقات كل دقيقة",
+        f"📈 فوق إغلاق الجلسة {fp(close)} بـ {chg:+.1f}%",
+        "⚠️ أسعار ياهو بدون حجم — تأكد من السيولة على الشارت",
+        "", news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]), click=chart(sym), priority=5, tags=["city_sunset"])
+    return 1
 def check_pine(yf, state, sym, d1, now):
     if CAND_MODE or LIQ_MODE:
-        return (check_cand(yf, state, sym, d1, now) if CAND_MODE else 0) + \
+        return (check_ah(yf, state, sym, d1, now) if AH_LIVE else 0) + \
+               (check_cand(yf, state, sym, d1, now) if CAND_MODE else 0) + \
                (check_liq(yf, state, sym, d1, now) if LIQ_MODE else 0)
     if LONG_MODE:
         return check_longcandle(yf, state, sym, d1, now)
