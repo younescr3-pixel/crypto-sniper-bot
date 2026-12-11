@@ -1906,6 +1906,7 @@ def check_liq(yf, state, sym, d1, now):
             g = (p / pos["e"] - 1) * 100
             send(f"🔴 خروج {sym} — ضعفت السيولة | {fp(p)} ({g:+.1f}%)", "\n".join([
                 why,
+                f"↩️ هذا خروج لتنبيه 💧 دخول {sym} الساعة {datetime.fromtimestamp(pos['t'], RIYADH).strftime('%H:%M')}",
                 f"💰 الدخول {fp(pos['e'])} ← الحين {fp(p)} ({g:+.1f}%) | القمة {fp(pos['peak'])} ({(pos['peak'] / pos['e'] - 1) * 100:+.1f}%)",
             ] + tail), click=chart(sym), priority=5, tags=["red_circle"])
             return 1
