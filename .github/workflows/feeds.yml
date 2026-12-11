@@ -4,13 +4,14 @@ on:
 jobs:
   feeds:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python tests/alpaca_feeds.py
+      - run: pip install -q yfinance pandas numpy
+      - run: python tests/ext_test.py
         env:
           ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
           ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
