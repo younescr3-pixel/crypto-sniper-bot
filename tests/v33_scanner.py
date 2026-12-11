@@ -75,7 +75,8 @@ EX_ON_AT = (4, 20)        # الليل ينتهي 4:00 فجر نيويورك ←
 AH_LIVE = True
 AH_CANDLE_UP = 5.0        # شمعة 3 دقايق خضراء طالعة 5% أو أكثر
 AH_TOP = 0.7              # وتسكّر في أعلى 30% منها
-AH_FROM_CLOSE = 10.0      # والسعر فوق إغلاق الجلسة الرسمية بـ 10% أو أكثر
+AH_FROM_CLOSE = 5.0       # والسعر فوق إغلاق الجلسة الرسمية بـ 5% أو أكثر
+AH_CALM_BEFORE = 5.0      # أول شمعة بس: قبلها ما تحرك السهم أكثر من 5% عن الإغلاق في الأفتر
 AH_MIN_PRICE = 0.50
 # ===== 💧 صائد السيولة من القيعان والدعوم (فريم 3 دقايق) =====
 LIQ_MODE = True
@@ -2131,6 +2132,9 @@ def check_ah(yf, state, sym, d1, now):
     if not (AH_MIN_PRICE <= c < MAX_PRICE) or c <= o:
         return 0
     up, chg = (c / o - 1) * 100, (c / close - 1) * 100
+    before = aft[aft.index < d.index[-1]]
+    if len(before) and float(before["High"].max()) > close * (1 + AH_CALM_BEFORE / 100):
+        return 0                                   # الحركة بدأت قبل — مو أول شمعة
     if up < AH_CANDLE_UP or (c - l) / rg < AH_TOP or chg < AH_FROM_CLOSE or mins < need:
         return 0
     with _lock:
