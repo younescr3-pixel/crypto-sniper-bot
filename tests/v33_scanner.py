@@ -198,11 +198,13 @@ RIYADH = ZoneInfo("Asia/Riyadh")
 NY = ZoneInfo("America/New_York")
 def log(msg):
     print(f"[{datetime.now(RIYADH).strftime('%H:%M:%S')}] {msg}", flush=True)
-def send(title, message, click=None, priority=4, tags=None):
+def send(title, message, click=None, priority=4, tags=None, actions=None):
     payload = {"topic": NTFY_TOPIC, "title": title, "message": message,
                "priority": priority, "tags": tags or ["rotating_light"]}
     if click:
         payload["click"] = click
+    if actions:                                    # أزرار ntfy (3 بالكثير) — كل زر يفتح شارت سهم
+        payload["actions"] = [{"action": "view", "label": lb, "url": u, "clear": False} for lb, u in actions[:3]]
     req = urllib.request.Request("https://ntfy.sh", data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     try:
@@ -1700,6 +1702,9 @@ def build_candidates(yf, state):
     day = str(datetime.now(NY).date())
     cs = state["hunter"].setdefault("cand", {})
     if cs.get("day") == day and cs.get("list"):
+        if not cs.get("links"):                    # نعيد إرسال قائمة اليوم بالأزرار (مرة وحدة)
+            cs["links"] = True
+            send_cand_list(cs["list"])
         return
     uni = []
     for _ in range(30):
@@ -1754,19 +1759,28 @@ def build_candidates(yf, state):
     lst = {sym: info for _, _, sym, info in out[:CA_WATCH_N]}
     with _lock:
         cs.clear()
-        cs.update(day=day, list=lst, alerted={}, built=time.time())
+        cs.update(day=day, list=lst, alerted={}, built=time.time(), links=True)
     log(f"🎯 مرشحين: {len(lst)}")
     if not lst:
         return
+    send_cand_list(lst)
+def send_cand_list(lst):
+    """القائمة على رسائل، كل رسالة 3 أسهم ولكل سهم زر يفتح شارته في TradingView"""
     fm = lambda x: f"{x / 1e6:.1f}M"
-    lines = []
-    for n, (sym, i) in enumerate(list(lst.items())[:CA_LIST_N], 1):
-        lines.append(f"{n}. {sym} — {fp(i['pc'])} | {'⭐' * min(i['score'], 6)}\n"
-                     f"   🔢 فلوت {fm(i['float'])} | 📉 {i['from_high']:.0f}% عن القمة"
-                     + (" | 🔁 طار قبل" if i["prior"] else "") + (f" | 📊 حجم أمس {i['rv']:.1f}×" if i["rv"] >= CA_RVOL_PREV else ""))
-    lines += ["", f"👀 أراقب {len(lst)} سهم — لو واحد منهم طلع {CA_RUN_UP:.0f}%+ يجيك 🚀",
-              "⚠️ أغلبهم ما بيطيرون — القائمة ترفع الاحتمال بس"]
-    send(f"🌙 مرشحين اليوم ({len(lst)})", "\n".join(lines), priority=4, tags=["crystal_ball"])
+    items = list(lst.items())[:CA_LIST_N]
+    parts = [items[k:k + 3] for k in range(0, len(items), 3)]
+    for pi, part in enumerate(parts, 1):
+        lines, acts = [], []
+        for n, (sym, i) in enumerate(part, (pi - 1) * 3 + 1):
+            lines.append(f"{n}. {sym} — {fp(i['pc'])} | {'⭐' * min(i['score'], 6)}\n"
+                         f"   🔢 فلوت {fm(i['float'])} | 📉 {i['from_high']:.0f}% عن القمة"
+                         + (" | 🔁 طار قبل" if i["prior"] else "") + (f" | 📊 حجم أمس {i['rv']:.1f}×" if i["rv"] >= CA_RVOL_PREV else ""))
+            acts.append((f"📈 {sym}", chart(sym)))
+        if pi == len(parts):
+            lines += ["", f"👀 أراقب {len(lst)} سهم — لو واحد منهم طلع {CA_RUN_UP:.0f}%+ يجيك 🚀",
+                      "⚠️ أغلبهم ما بيطيرون — القائمة ترفع الاحتمال بس"]
+        send(f"🌙 مرشحين اليوم ({pi}/{len(parts)})", "\n".join(lines), click=acts[0][1], priority=3,
+             tags=["crystal_ball"], actions=acts)
 def cand_loop(yf, state, stop_at):
     while time.time() < stop_at:
         try:
