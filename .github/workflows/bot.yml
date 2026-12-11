@@ -116,8 +116,11 @@ jobs:
           # ===== 💧 صائد السيولة من القيعان والدعوم (فريم 3 دقايق) =====
           LIQ_MODE = True
           LQ_NEAR_SUP = 3.0         # السعر قريب من الدعم (قاع اليوم أو قاع آخر 5 أيام) داخل 3%
-          LQ_VOL_X = 3.0            # شمعة الدخول: حجمها ≥ 3× المعتاد
-          LQ_MIN_DOLLARS = 30_000   # وفيها 30 ألف دولار أو أكثر
+          LQ_VOL_X = 5.0            # شمعة الدخول: حجمها ≥ 5× المعتاد
+          LQ_MIN_DOLLARS = 100_000  # وفيها 100 ألف دولار أو أكثر
+          LQ_MIN_UP = 2.0           # والشمعة طالعة 2% أو أكثر (مو حركة تافهة)
+          LQ_MAX_SHARES = 100e6     # نستبعد الصناديق والشركات الكبيرة (أكثر من 100 مليون سهم)
+          LQ_MAX_PER_HOUR = 5       # 5 دخولات بالساعة بالكثير
           LQ_MIN_PRICE = 0.50
           LQ_DRY = 0.30             # خروج: 3 شموع ورا بعض حجمها < 30% من حجم شمعة الدخول
           LQ_DRY_BARS = 3
@@ -1912,6 +1915,9 @@ jobs:
               if len(d) < 30:
                   return 0
               lq = state["hunter"].setdefault("liq", {})
+              if lq.get("_ver") != 2:                        # نسخة الشروط الجديدة: نمسح الصفقات القديمة عشان ما يجيك خروج عليها
+                  with _lock:
+                      lq.clear(); lq["_ver"] = 2
               pos = lq.get(sym)
               tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
               elapsed = (now - d.index[-1].to_pydatetime()).total_seconds()
@@ -1953,7 +1959,10 @@ jobs:
                   return 0
               lv = d.iloc[-1]
               o, h, l, c, v = (float(lv[k]) for k in ("Open", "High", "Low", "Close", "Volume"))
-              if not (LQ_MIN_PRICE <= c < MAX_PRICE) or c <= o or v <= 0:
+              if not (LQ_MIN_PRICE <= c < MAX_PRICE) or c <= o or v <= 0 or (c / o - 1) * 100 < LQ_MIN_UP:
+                  return 0
+              sh = _cache.get("shares", {}).get(sym)
+              if sh and sh > LQ_MAX_SHARES:
                   return 0
               rg = max(h - l, 1e-9)
               if (c - l) / rg < 0.5:
@@ -1978,6 +1987,10 @@ jobs:
                   return 0
               sup = min(x for x in (sup_day, lo5) if x > 0) if near_5d else sup_day
               stop = l * 0.995
+              hour = [t for t in lq.setdefault("_hour", []) if time.time() - t < 3600]
+              if len(hour) >= LQ_MAX_PER_HOUR:
+                  return 0
+              lq["_hour"] = hour + [time.time()]
               with _lock:
                   lq[sym] = {"open": True, "t": time.time(), "e": c, "e_hi": h, "stop": stop, "v": pv,
                              "bar": int(d.index[-1].timestamp()), "peak": c}
