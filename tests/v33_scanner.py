@@ -319,11 +319,14 @@ ALPACA_KEY = os.getenv("ALPACA_KEY", "")
 ALPACA_SECRET = os.getenv("ALPACA_SECRET", "")
 def alpaca_news(symbols, minutes, limit=50):
     """أخبار Benzinga من Alpaca: [(sym_list, headline, ts)]"""
-    if not ALPACA_KEY or not symbols:
+    if not ALPACA_KEY:
         return None
     try:
         start = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        q = urllib.parse.urlencode({"symbols": ",".join(symbols), "start": start, "limit": limit, "sort": "desc"})
+        params = {"start": start, "limit": limit, "sort": "desc"}
+        if symbols:
+            params["symbols"] = ",".join(symbols)
+        q = urllib.parse.urlencode(params)
         req = urllib.request.Request("https://data.alpaca.markets/v1beta1/news?" + q,
                                      headers={"APCA-API-KEY-ID": ALPACA_KEY, "APCA-API-SECRET-KEY": ALPACA_SECRET})
         with urllib.request.urlopen(req, timeout=15) as r:
@@ -384,7 +387,16 @@ def news_loop(yf, state, stop_at):
             watch = set(state["watch"])
             syms = list(dict.fromkeys(list(state["watch"]) + list(state["hot"])))[:200]
         found = []                                   # (sym, title, ts)
-        if ALPACA_KEY:
+        uni = set(_cache.get("broad") or [])
+        if ALPACA_KEY and uni:
+            # 📰 كل أخبار السوق (بدون تحديد أسهم) ونفلتر على أسهمنا تحت السعر المحدد
+            items = alpaca_news(None, NEWS_MAX_AGE_MIN, limit=50)
+            if items is not None:
+                for ss, title, ts in items:
+                    for sym in ss:
+                        if sym in uni:
+                            found.append((sym, title, ts))
+        if ALPACA_KEY and not uni:
             for i in range(0, len(syms), 50):
                 items = alpaca_news(syms[i:i + 50], NEWS_MAX_AGE_MIN)
                 if items is None:
