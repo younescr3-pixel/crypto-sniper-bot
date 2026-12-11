@@ -124,6 +124,7 @@ jobs:
           LQ_MIN_PRICE = 0.50
           LQ_DRY = 0.30             # خروج: 3 شموع ورا بعض حجمها < 30% من حجم شمعة الدخول
           LQ_DRY_BARS = 3
+          LQ_ONLY_PROFIT_EXIT = True  # 🔴 الخروج الوحيد: ضعفت السيولة وأنت رابح 1%+
           LQ_BE_UP = 3.0            # لو صار رابح 3% ← الوقف يرتفع على سعر الدخول
           LQ_COOLDOWN_MIN = 120
           # ===== 🎯 بوت المرشحين (مبني على تحليل 1,157 سهم طار +100% في سنتين) =====
@@ -1925,6 +1926,9 @@ jobs:
               live = elapsed < BAR_MIN * 60
               closed = d.iloc[:-1] if live else d
               # ===== 🔴 متابعة الصفقة: الخروج لما تضعف السيولة =====
+              if pos and pos.get("open") and time.time() - pos.get("t", 0) > 8 * 3600:
+                  with _lock:
+                      pos["open"] = False                            # نهاية اليوم: نوقف المتابعة بدون رسالة
               if pos and pos.get("open"):
                   after = closed[closed.index > pd.Timestamp(pos["bar"], unit="s", tz="UTC")]
                   p = float(d["Close"].iloc[-1])
@@ -1934,13 +1938,15 @@ jobs:
                   why = None
                   if len(after):
                       lc = after.iloc[-1]
-                      if float(lc["Close"]) < pos["stop"]:
+                      if LQ_ONLY_PROFIT_EXIT:
+                          pass                                       # خروج واحد بس: ضعفت السيولة وأنت رابح
+                      elif float(lc["Close"]) < pos["stop"]:
                           why, ttl = ((f"🛡️ كان رابح 3%+ ورجع تحت سعر الدخول {fp(pos['stop'])} — اطلع قبل ما تكبر الخسارة", "🛡️ خروج — رجع لسعر الدخول")
                                       if pos.get("be") else
                                       (f"🛑 سكّر تحت قاع شمعة الدخول {fp(pos['stop'])}", "🛑 خروج — ضرب الوقف"))
                       elif float(lc["Close"]) < float(lc["Open"]) and float(lc["Volume"]) > pos["v"]:
                           why, ttl = "🔻 شمعة حمراء حجمها أكبر من سيولة الدخول — البايع صار أقوى", "🔻 خروج — بيع قوي"
-                      elif len(after) >= LQ_DRY_BARS:
+                      if why is None and len(after) >= LQ_DRY_BARS:
                           last = after.iloc[-LQ_DRY_BARS:]
                           dry = bool((last["Volume"] < pos["v"] * LQ_DRY).all())
                           no_hi = float(last["High"].max()) <= float(after["High"].iloc[:-LQ_DRY_BARS].max() if len(after) > LQ_DRY_BARS else pos["e_hi"])
@@ -2011,7 +2017,7 @@ jobs:
                   f"💰 الدخول: {fp(c)} (الشمعة لها {int(elapsed)} ثانية)",
                   f"🛑 الوقف: {fp(stop)} ({(stop / c - 1) * 100:.1f}%) تحت شمعة الدخول",
                   f"🎯 هدف 1: {fp(c + risk)} | هدف 2: {fp(c + 2 * risk)}",
-                  "🔴 يجيك خروج أول ما تضعف السيولة",
+                  "🔴 يجيك خروج لما تضعف السيولة وأنت رابح — حط الوقف بنفسك في الوسيط",
                   "", news_line(news),
               ] + tail), click=chart(sym), priority=5, tags=["droplet"])
               return 1
