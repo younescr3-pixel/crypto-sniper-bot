@@ -105,6 +105,14 @@ jobs:
           USH_RVOL_MIN = 1.8
           USH_CONS_BARS = 8
           USH_MAX_RANGE = 3.5
+          # ===== 🌆 قائمة الأفتر ماركت + 🌃 قائمة التداول الليلي (بيانات Alpaca متأخرة 15 دقيقة) =====
+          EXT_LISTS = True
+          EX_MIN_UP = 15.0          # طلع 15% أو أكثر عن إغلاق الجلسة الرسمية
+          EX_AH_DOLLARS = 50_000    # سيولة الأفتر ماركت ≥ 50 ألف $
+          EX_ON_DOLLARS = 20_000    # سيولة الليل ≥ 20 ألف $ (الليل أخف)
+          EX_LIST_N = 15
+          EX_AH_AT = (20, 20)       # الأفتر ماركت ينتهي 8:00 مساءً نيويورك ← نرسل 8:20 (4:20 فجر الرياض)
+          EX_ON_AT = (4, 20)        # الليل ينتهي 4:00 فجر نيويورك ← نرسل 4:20 (12:20 ظهر الرياض)
           # ===== 💧 صائد السيولة من القيعان والدعوم (فريم 3 دقايق) =====
           LIQ_MODE = True
           LQ_NEAR_SUP = 3.0         # السعر قريب من الدعم (قاع اليوم أو قاع آخر 5 أيام) داخل 3%
@@ -1987,6 +1995,118 @@ jobs:
                   "", news_line(news),
               ] + tail), click=chart(sym), priority=5, tags=["droplet"])
               return 1
+          def alpaca_bars(symbols, start, end, feed):
+              """شموع دقيقة لعدة أسهم من Alpaca (مع الصفحات)"""
+              out = {}
+              fmt = lambda t: t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              token = None
+              for _ in range(60):
+                  q = {"symbols": ",".join(symbols), "timeframe": "1Min", "start": fmt(start), "end": fmt(end),
+                       "feed": feed, "limit": 10000}
+                  if token:
+                      q["page_token"] = token
+                  req = urllib.request.Request("https://data.alpaca.markets/v2/stocks/bars?" + urllib.parse.urlencode(q),
+                                               headers={"APCA-API-KEY-ID": ALPACA_KEY, "APCA-API-SECRET-KEY": ALPACA_SECRET})
+                  js = None
+                  for k in range(3):
+                      try:
+                          with urllib.request.urlopen(req, timeout=30) as r:
+                              js = json.loads(r.read().decode())
+                          break
+                      except Exception as e:
+                          time.sleep(2 * (k + 1))
+                  if js is None:
+                      break
+                  for sym, bars in (js.get("bars") or {}).items():
+                      out.setdefault(sym, []).extend(bars)
+                  token = js.get("next_page_token")
+                  if not token:
+                      break
+              return out
+          def ext_movers(syms, start, end, feed, ref_close, min_dollars):
+              rows = []
+              for k in range(0, len(syms), 100):
+                  bars = alpaca_bars(syms[k:k + 100], start, end, feed)
+                  for sym, bs in bars.items():
+                      pc = ref_close.get(sym)
+                      if not pc or not bs:
+                          continue
+                      last = float(bs[-1]["c"]); hi = max(float(b["h"]) for b in bs)
+                      dol = sum(float(b["v"]) * float(b.get("vw") or b["c"]) for b in bs)
+                      ntr = sum(int(b.get("n") or 0) for b in bs)
+                      chg, hchg = (last / pc - 1) * 100, (hi / pc - 1) * 100
+                      if chg >= EX_MIN_UP and dol >= min_dollars and last < MAX_PRICE:
+                          rows.append({"sym": sym, "pc": pc, "last": last, "chg": chg, "hchg": hchg, "dol": dol, "n": ntr})
+                  time.sleep(0.4)
+              rows.sort(key=lambda r: r["chg"], reverse=True)
+              return rows
+          def regular_closes(syms, day):
+              """إغلاق الجلسة الرسمية (آخر شمعة قبل 4:00 العصر نيويورك) من SIP"""
+              s_ = datetime(day.year, day.month, day.day, 15, 50, tzinfo=NY)
+              e_ = datetime(day.year, day.month, day.day, 16, 0, tzinfo=NY)
+              ref = {}
+              for k in range(0, len(syms), 100):
+                  for sym, bs in alpaca_bars(syms[k:k + 100], s_, e_, "sip").items():
+                      if bs:
+                          ref[sym] = float(bs[-1]["c"])
+                  time.sleep(0.4)
+              return ref
+          def send_ext_list(kind, rows, state):
+              cands = set(((state["hunter"].get("cand") or {}).get("list") or {}).keys())
+              name = "🌆 تحركات الأفتر ماركت" if kind == "ah" else "🌃 تحركات التداول الليلي"
+              if not rows:
+                  send(f"{name} — ما فيه شي قوي", f"ما فيه سهم تحت {MAX_PRICE:.0f}$ طلع {EX_MIN_UP:.0f}%+ بسيولة كافية", priority=2, tags=["zzz"])
+                  return
+              items = rows[:EX_LIST_N]
+              parts = [items[k:k + 3] for k in range(0, len(items), 3)]
+              for pi, part in enumerate(parts, 1):
+                  lines, acts = [], []
+                  for n, r in enumerate(part, (pi - 1) * 3 + 1):
+                      star = " ⭐ من المرشحين" if r["sym"] in cands else ""
+                      lines.append(f"{n}. {r['sym']} {r['chg']:+.0f}% — {fp(r['last'])} (إغلاق {fp(r['pc'])}){star}\n"
+                                   f"   🔝 أعلى {r['hchg']:+.0f}% | 💵 {r['dol'] / 1e3:.0f} ألف $ | {r['n']} صفقة")
+                      acts.append((f"📈 {r['sym']}", chart(r["sym"])))
+                  if pi == len(parts):
+                      lines += ["", "⏱️ بيانات Alpaca متأخرة 15 دقيقة", "👀 هذي أسهم تحركت قبل الافتتاح — راقبها في البريماركت"]
+                  send(f"{name} ({pi}/{len(parts)})", "\n".join(lines), click=acts[0][1], priority=3,
+                       tags=["city_sunset" if kind == "ah" else "night_with_stars"], actions=acts)
+          def ext_lists_loop(yf, state, stop_at, save):
+              """يرسل قائمة الأفتر 8:20 مساءً نيويورك، وقائمة الليل 4:20 فجراً — حتى والسوق مقفل"""
+              if not ALPACA_KEY:
+                  return
+              while time.time() < stop_at:
+                  try:
+                      now = datetime.now(NY)
+                      ex = state["hunter"].setdefault("ext", {})
+                      today = now.date()
+                      syms = None
+                      def uni():
+                          u = list(_cache.get("broad") or [])
+                          return u or broad_list(yf)
+                      # 🌆 الأفتر ماركت لليوم (أيام التداول)
+                      if now.weekday() < 5 and (now.hour, now.minute) >= EX_AH_AT and ex.get("ah") != str(today):
+                          syms = uni()
+                          ref = regular_closes(syms, today)
+                          rows = ext_movers(syms, datetime(today.year, today.month, today.day, 16, 0, tzinfo=NY),
+                                            datetime(today.year, today.month, today.day, 20, 0, tzinfo=NY), "sip", ref, EX_AH_DOLLARS)
+                          ex["ah"] = str(today)
+                          log(f"🌆 أفتر ماركت: {len(rows)} سهم")
+                          send_ext_list("ah", rows, state)
+                          save()
+                      # 🌃 الليل: من 8 مساءً آخر يوم تداول إلى 4 فجر اليوم
+                      if now.weekday() < 5 and (now.hour, now.minute) >= EX_ON_AT and now.hour < 9 and ex.get("on") != str(today):
+                          prev = today - timedelta(days=3 if today.weekday() == 0 else 1)
+                          syms = syms or uni()
+                          ref = regular_closes(syms, prev)
+                          rows = ext_movers(syms, datetime(prev.year, prev.month, prev.day, 20, 0, tzinfo=NY),
+                                            datetime(today.year, today.month, today.day, 4, 0, tzinfo=NY), "boats", ref, EX_ON_DOLLARS)
+                          ex["on"] = str(today)
+                          log(f"🌃 الليل: {len(rows)} سهم")
+                          send_ext_list("on", rows, state)
+                          save()
+                  except Exception as e:
+                      log(f"ext lists error: {e}")
+                  time.sleep(120)
           def check_pine(yf, state, sym, d1, now):
               if CAND_MODE or LIQ_MODE:
                   return (check_cand(yf, state, sym, d1, now) if CAND_MODE else 0) + \
@@ -2249,6 +2369,8 @@ jobs:
                   send("✅ Explosion Scalper WL", "متصل وشغال — 🟡 تجميع + 🚀 بداية انفجار (3 دقايق)", priority=3)
               save()
               end_at = time.time() + RUN_MINUTES * 60
+              if EXT_LISTS:
+                  threading.Thread(target=ext_lists_loop, args=(yf, state, end_at - 90, save), daemon=True).start()
               # ننتظر بداية الجلسة بدل ما نطلع (عشان نصيد أول شمعة الساعة 12 الرياض)
               wait = 0
               while not session(datetime.now(timezone.utc) + timedelta(seconds=wait)) and wait < 7 * 24 * 3600:
@@ -2257,6 +2379,7 @@ jobs:
                   if time.time() + wait > end_at - 5 * 60:
                       log(f"السوق مقفل — يفتح بعد {wait // 60} دقيقة، ننتظر ونسلّم للتشغيل الجاي")
                       time.sleep(max(0, end_at - 5 * 60 - time.time()))
+                      save()
                       return
                   log(f"ننتظر فتح الجلسة بعد {wait // 60} دقيقة")
                   time.sleep(max(0, wait - datetime.now(timezone.utc).second + 2))
