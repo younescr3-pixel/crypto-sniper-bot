@@ -68,7 +68,7 @@ def weekly_features(df, shares):
         "fwd_hi": (fut_hi / c - 1) * 100, "fwd_cl": (fut_cl / c - 1) * 100,
     })
     D["shares_m"] = shares / 1e6 if shares else np.nan
-    fri = D[D.index.dayofweek == 4]
+    fri = D[D.index.day_of_week == 4]
     return fri
 
 
@@ -77,7 +77,7 @@ def main():
     uni = universe()
     syms = sorted(uni)
     log("stocks $0.70-$5:", len(syms))
-    rows, latest = [], []
+    rows, latest, raw = [], [], {}
     for k in range(0, len(syms), 200):
         chunk = syms[k:k + 200]
         try:
@@ -92,6 +92,7 @@ def main():
                 continue
             if len(df) < 150:
                 continue
+            raw[s] = df
             W = weekly_features(df, uni.get(s))
             W = W.assign(sym=s)
             last = W.iloc[-1:]
@@ -166,6 +167,36 @@ def main():
     log(f"\n=== قائمة الأسبوع الجاي (آخر جمعة {L.index.max().date()}) ===")
     log(L.head(25)[["sym", "close", "score", "p50", "p100", "shares_m", "from_high", "acc10", "spike3", "up_vol", "ret5"]]
         .round(2).to_string(index=False))
+    # ===== تجربة على أسبوع فات: القائمة من بيانات الجمعة 4 ديسمبر، والنتيجة 7-11 ديسمبر =====
+    TEST_FRI = pd.Timestamp("2026-12-04")
+    T = D[D.index == TEST_FRI].copy()
+    T["score"] = ((T.shares_m < 10).astype(int) + (T.from_high <= -80).astype(int) + (T.prior_run == 1).astype(int)
+                  + (T.acc10 >= 2).astype(int) + (T.spike3 >= 3).astype(int) + (T.up_vol >= 0.65).astype(int))
+    T = T[(T.score >= 4) & T.close.between(0.70, 5)].sort_values(["score", "spike3"], ascending=False)
+    log(f"\n=== تجربة الأسبوع اللي فات: قائمة الجمعة {TEST_FRI.date()} ({len(T)} سهم) ← وش صار 7-11 ديسمبر ===")
+    res = []
+    for _, r in T.iterrows():
+        df = raw[r.sym]
+        wk = df[(df.index > TEST_FRI) & (df.index <= TEST_FRI + pd.Timedelta(days=7))]
+        if not len(wk):
+            continue
+        entry = float(wk["Open"].iloc[0])
+        tgt, stp = entry * 1.30, entry * 0.85
+        out, how = float(wk["Close"].iloc[-1]), "الجمعة"
+        for _, b in wk.iterrows():
+            if float(b["Low"]) <= stp:
+                out, how = stp, "وقف -15%"; break
+            if float(b["High"]) >= tgt:
+                out, how = tgt, "هدف +30%"; break
+        pl = (out / entry - 1) * 100
+        hi = (float(wk["High"].max()) / entry - 1) * 100
+        res.append(pl)
+        log(f"{r.sym:6s} score {int(r.score)} | جمعة {r.close:.2f} → فتح الاثنين {entry:.2f} | أعلى {hi:+6.1f}% | "
+            f"إغلاق الجمعة {(float(wk['Close'].iloc[-1]) / entry - 1) * 100:+6.1f}% | الصفقة: {how} {pl:+.1f}%")
+    if res:
+        a = np.array(res)
+        log(f"\nالنتيجة: {len(a)} صفقة | رابحة {np.mean(a > 0) * 100:.0f}% | متوسط {a.mean():+.1f}% لكل صفقة | "
+            f"1000$ موزعة بالتساوي ← {1000 * (1 + a.mean() / 100):.0f}$")
     log(f"\ndone {time.time() - t0:.0f}s")
 
 
