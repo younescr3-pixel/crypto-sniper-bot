@@ -132,7 +132,7 @@ def main():
             ser = pd.Series({dd: cv.get(dd, 0.0) for dd in days})
             avg = ser.shift(1).rolling(20).mean()
             for i, dd in enumerate(days):
-                if dd < START or i + 5 >= len(days) or not np.isfinite(avg.iloc[i]) or avg.iloc[i] <= 0:
+                if dd < START + timedelta(days=32) or i + 5 >= len(days) or not np.isfinite(avg.iloc[i]) or avg.iloc[i] <= 0:
                     continue
                 c0 = close[dd]
                 r1 = close[days[i + 1]] / c0 - 1
