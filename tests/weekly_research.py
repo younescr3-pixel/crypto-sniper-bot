@@ -167,6 +167,64 @@ def main():
     log(f"\n=== قائمة الأسبوع الجاي (آخر جمعة {L.index.max().date()}) ===")
     log(L.head(25)[["sym", "close", "score", "p50", "p100", "shares_m", "from_high", "acc10", "spike3", "up_vol", "ret5"]]
         .round(2).to_string(index=False))
+    # ===== اختبار ربح على سنتين: دخول أعمى الاثنين ↔ دخول عند كسر قمة الجمعة =====
+    D["fri_hi"] = np.nan
+    def trades(min_score, mode, tgt=30.0, stp=15.0, skip_pumped=False):
+        out = []
+        sub = D[(D.score >= min_score) & D.close.between(0.70, 5)]
+        if skip_pumped:
+            sub = sub[sub.ret5 < 50]
+        for fri, r in sub.iterrows():
+            df = raw.get(r.sym)
+            if df is None:
+                continue
+            if fri not in df.index:
+                continue
+            fhi = float(df.loc[fri, "High"])
+            wk = df[(df.index > fri) & (df.index <= fri + pd.Timedelta(days=7))]
+            if len(wk) < 3:
+                continue
+            entry, i0 = None, None
+            for i, (ix, b) in enumerate(wk.iterrows()):
+                if mode == "blind":
+                    entry, i0 = float(b["Open"]), i; break
+                trig = fhi * 1.01
+                if float(b["High"]) >= trig:
+                    entry, i0 = max(float(b["Open"]), trig), i; break
+            if entry is None:
+                continue
+            T_, S_ = entry * (1 + tgt / 100), entry * (1 - stp / 100)
+            res = float(wk["Close"].iloc[-1]) / entry - 1
+            for j, (ix, b) in enumerate(wk.iterrows()):
+                if j < i0:
+                    continue
+                lo, hi_, cl = float(b["Low"]), float(b["High"]), float(b["Close"])
+                if j == i0:                        # يوم الدخول: ما نعرف الترتيب ← نفترض الأسوأ بالإغلاق
+                    if cl <= S_:
+                        res = -stp / 100; break
+                    if hi_ >= T_ and cl >= T_ * 0.9:
+                        res = tgt / 100; break
+                    continue
+                if lo <= S_:
+                    res = (min(float(b["Open"]), S_) / entry - 1); break
+                if hi_ >= T_:
+                    res = (max(float(b["Open"]), T_) / entry - 1); break
+            out.append(res * 100)
+        return np.array(out)
+    log("\n=== اختبار ربح على سنتين (هدف +30% / وقف -15% / وإلا بيع الجمعة) ===")
+    for ms in (3, 4):
+        for mode in ("blind", "break"):
+            for sp in (False, True):
+                a = trades(ms, mode, skip_pumped=sp)
+                if len(a):
+                    log(f"score>={ms} | {'دخول أعمى الاثنين' if mode == 'blind' else 'كسر قمة الجمعة'}"
+                        f"{' | بدون الطايرة 50%+' if sp else ''}: {len(a)} صفقة | رابحة {np.mean(a > 0) * 100:.0f}% | "
+                        f"متوسط {a.mean():+.2f}% | وسيط {np.median(a):+.1f}%")
+    for tgt, stp in ((20, 10), (50, 15), (50, 25), (100, 20)):
+        a = trades(4, "break", tgt, stp, True)
+        if len(a):
+            log(f"score>=4 كسر قمة | هدف +{tgt}% وقف -{stp}%: {len(a)} صفقة | رابحة {np.mean(a > 0) * 100:.0f}% | متوسط {a.mean():+.2f}%")
+
     # ===== تجربة على أسبوع فات: القائمة من بيانات الجمعة 4 ديسمبر، والنتيجة 7-11 ديسمبر =====
     TEST_FRI = pd.Timestamp("2026-12-04")
     T = D[D.index == TEST_FRI].copy()
