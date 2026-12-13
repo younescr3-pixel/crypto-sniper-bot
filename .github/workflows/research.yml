@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -q yfinance pandas numpy
-      - run: python tests/runners.py
+      - run: python tests/weekly_research.py
         env:
           ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
           ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
