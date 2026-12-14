@@ -2144,6 +2144,79 @@ def send_ext_list(kind, rows, state):
             lines += ["", "⏱️ بيانات Alpaca متأخرة 15 دقيقة", "👀 هذي أسهم تحركت قبل الافتتاح — راقبها في البريماركت"]
         send(f"{name} ({pi}/{len(parts)})", "\n".join(lines), click=acts[0][1], priority=3,
              tags=["city_sunset" if kind == "ah" else "night_with_stars"], actions=acts)
+TOP3_AT = (9, 0)      # 🏆 أفضل 3 أسهم اليوم: 9:00 الصبح نيويورك (5 العصر الرياض) قبل الافتتاح
+TOP3_MIN_UP = 8.0     # طالع 8%+ في البريماركت
+TOP3_MIN_DOL = 100_000
+def pick_top3(yf, state, syms, today):
+    """🏆 من الأسهم اللي طلعت في الأفتر/البريماركت وفيها زخم: نرتبها ونختار 3"""
+    prev = today - timedelta(days=3 if today.weekday() == 0 else 1)
+    ref = regular_closes(syms, prev)
+    end = min(datetime.now(timezone.utc) - timedelta(minutes=16),
+              datetime(today.year, today.month, today.day, 9, 30, tzinfo=NY))
+    pm = {r["sym"]: r for r in ext_movers_any(syms, datetime(today.year, today.month, today.day, 4, 0, tzinfo=NY),
+                                               end, "sip", ref, TOP3_MIN_UP, TOP3_MIN_DOL)}
+    ah = {r["sym"]: r for r in ext_movers_any(list(pm), datetime(prev.year, prev.month, prev.day, 16, 0, tzinfo=NY),
+                                               datetime(prev.year, prev.month, prev.day, 20, 0, tzinfo=NY), "sip", ref, 5.0, 10_000)}
+    cands = (state["hunter"].get("cand") or {}).get("list") or {}
+    rows = []
+    for sym, r in pm.items():
+        if not (MIN_PRICE <= r["pc"] <= MAX_PRICE):
+            continue
+        fl = float((cands.get(sym) or {}).get("float") or _cache.get("shares", {}).get(sym) or 0)
+        hold = r["last"] >= r["hi"] * 0.8
+        why, sc = [], 0.0
+        sc += min(r["chg"], 100) / 20; why.append(f"🌅 بريماركت {r['chg']:+.0f}%")
+        if hold:
+            sc += 1.5; why.append("💪 ماسك قرب القمة")
+        else:
+            sc -= 1.5; why.append(f"⚠️ رجع من القمة {fp(r['hi'])}")
+        if r["dol"] >= 2e6:
+            sc += 2; why.append(f"💵 سيولة {r['dol'] / 1e6:.1f}M$")
+        elif r["dol"] >= 500e3:
+            sc += 1; why.append(f"💵 سيولة {r['dol'] / 1e3:.0f}K$")
+        if sym in ah:
+            sc += 1.5; why.append(f"🌆 بدأ من الأفتر أمس {ah[sym]['chg']:+.0f}%")
+        if sym in cands:
+            sc += 2; why.append(f"⭐ من المرشحين")
+        if fl and fl < 5e6:
+            sc += 2; why.append(f"🔢 فلوت صغير {fl / 1e6:.1f}M")
+        elif fl and fl < 20e6:
+            sc += 1; why.append(f"🔢 فلوت {fl / 1e6:.1f}M")
+        rows.append((sc, sym, r, why))
+    rows.sort(key=lambda x: x[0], reverse=True)
+    return rows[:3], len(pm)
+def ext_movers_any(syms, start, end, feed, ref_close, min_up, min_dollars):
+    rows = []
+    for k in range(0, len(syms), 100):
+        for sym, bs in alpaca_bars(syms[k:k + 100], start, end, feed).items():
+            pc = ref_close.get(sym)
+            if not pc or not bs:
+                continue
+            last = float(bs[-1]["c"]); hi = max(float(b["h"]) for b in bs)
+            dol = sum(float(b["v"]) * float(b.get("vw") or b["c"]) for b in bs)
+            chg = (last / pc - 1) * 100
+            if chg >= min_up and dol >= min_dollars:
+                rows.append({"sym": sym, "pc": pc, "last": last, "hi": hi, "chg": chg, "dol": dol})
+        time.sleep(0.4)
+    return rows
+def send_top3(yf, rows, n_pm):
+    if not rows:
+        send("🏆 أفضل 3 اليوم — ما فيه شي قوي", f"ما فيه سهم ({fp(MIN_PRICE)}-{fp(MAX_PRICE)}) طالع {TOP3_MIN_UP:.0f}%+ في البريماركت بسيولة كافية",
+             priority=3, tags=["zzz"])
+        return
+    lines, acts = [], []
+    for n, (sc, sym, r, why) in enumerate(rows, 1):
+        find_exchange(yf, sym)
+        news = latest_news(yf, sym)
+        lines += [f"{n}. {sym} — {fp(r['last'])} ({r['chg']:+.0f}% عن إغلاق أمس {fp(r['pc'])})",
+                  "   " + " | ".join(why), "   " + news_line(news).replace("\n", " "), ""]
+        acts.append((f"📈 {sym}", chart(sym)))
+    lines += [f"🔎 اخترتهم من {n_pm} سهم طالع في البريماركت",
+              "💡 لا تطارد — انتظر رجوع للدعم أو كسر قمة البريماركت بحجم بعد الافتتاح",
+              "⚠️ الأسعار من Alpaca متأخرة ~15 دقيقة",
+              f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض"]
+    send("🏆 أفضل 3 أسهم مرشحة للانفجار اليوم", "\n".join(lines), click=acts[0][1], priority=5,
+         tags=["trophy"], actions=acts)
 def ext_lists_loop(yf, state, stop_at, save):
     """يرسل قائمة الأفتر 8:20 مساءً نيويورك، وقائمة الليل 4:20 فجراً — حتى والسوق مقفل"""
     if not ALPACA_KEY:
@@ -2157,6 +2230,14 @@ def ext_lists_loop(yf, state, stop_at, save):
             def uni():
                 u = list(_cache.get("broad") or [])
                 return u or broad_list(yf)
+            # 🏆 أفضل 3 قبل الافتتاح
+            if now.weekday() < 5 and TOP3_AT <= (now.hour, now.minute) < (9, 30) and ex.get("top3") != str(today):
+                ex["top3"] = str(today)
+                syms = uni()
+                rows, n_pm = pick_top3(yf, state, syms, today)
+                log(f"🏆 أفضل 3: {[x[1] for x in rows]} من {n_pm}")
+                send_top3(yf, rows, n_pm)
+                save()
             # 🌆 الأفتر ماركت لليوم (أيام التداول)
             if now.weekday() < 5 and (now.hour, now.minute) >= EX_AH_AT and ex.get("ah") != str(today):
                 syms = uni()
