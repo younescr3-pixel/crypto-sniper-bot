@@ -2290,12 +2290,12 @@ jobs:
                           u = list(_cache.get("broad") or [])
                           return u or broad_list(yf)
                       # 🏆 أفضل 3 قبل الافتتاح
-                      if now.weekday() < 5 and TOP3_AT <= (now.hour, now.minute) < (9, 30) and ex.get("top3") != str(today):
-                          ex["top3"] = str(today)
+                      if now.weekday() < 5 and TOP3_AT <= (now.hour, now.minute) < (9, 45) and ex.get("top3") != str(today):
                           syms = uni()
                           rows, n_pm = pick_top3(yf, state, syms, today)
                           log(f"🏆 أفضل 3: {[x[1] for x in rows]} من {n_pm}")
                           send_top3(yf, rows, n_pm)
+                          ex["top3"] = str(today)                  # نعلّم بعد الإرسال (عشان إعادة التشغيل ما تضيّعه)
                           save()
                       # 🌆 الأفتر ماركت لليوم (أيام التداول)
                       if now.weekday() < 5 and (now.hour, now.minute) >= EX_AH_AT and ex.get("ah") != str(today):
