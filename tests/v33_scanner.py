@@ -2179,6 +2179,43 @@ def check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, 
     return 1
 SUP_MODE = True        # 🧲 السهم وصل أقل نقطة (قاع جديد) أو أقل قاع سابق (6 شهور) — بدون شروط
 SUP_DAY_CAP = 60       # حماية ntfy: 60 تنبيه 🧲 باليوم بالكثير
+STOP_QUIET = 15        # ✋ ما سوّى قاع جديد من 15 دقيقة
+STOP_BOUNCE = 2.0      # وطلع 2%+ من أقل نقطة
+def check_stopping(yf, state, sym, d1, now, nny, done):
+    """✋ السهم اللي جاه 🧲 بدأ يوقف: ما سوّى قاع جديد من 15 دقيقة + ارتد 2% + آخر شمعة 3د خضراء"""
+    d1 = d1.dropna(subset=["Close"])
+    if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+        return 0
+    since = d1[d1.index >= pd.Timestamp(done.get("t", 0), unit="s", tz="UTC") - pd.Timedelta(minutes=5)]
+    since = since[since.index.tz_convert(NY).date == nny.date()]
+    if len(since) < 10:
+        return 0
+    lo = float(since["Low"].min()); lo_t = since["Low"].idxmin()
+    p = float(since["Close"].iloc[-1])
+    if since.index[-1] - lo_t < pd.Timedelta(minutes=STOP_QUIET) or p < lo * (1 + STOP_BOUNCE / 100):
+        return 0
+    _, b3 = to_bars(since)
+    i = -1 if b3.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
+    if len(b3) < 2 or not float(b3["Close"].iloc[i]) > float(b3["Open"].iloc[i]):
+        return 0
+    sp = state["hunter"]["sup"]
+    with _lock:
+        done["k"].append("stop"); sp[sym] = done
+        state["watch"][sym] = time.time()
+    stop = lo * 0.97
+    t1, t2, t3 = p * 1.08, p * 1.15, p * 1.30
+    pct = lambda x: f"{(x / p - 1) * 100:+.0f}%"
+    mins = int((since.index[-1] - lo_t).total_seconds() // 60)
+    send(f"✋ {sym} بدأ يوقف عند القاع | {fp(p)}", "\n".join([
+        f"🧱 أقل نقطة {fp(lo)} — وما سوّى قاع جديد من {mins} دقيقة",
+        f"📈 ارتد {(p / lo - 1) * 100:.1f}% من القاع، وآخر شمعة 3د خضراء",
+        f"🛒 دخول: {fp(p)} (أو النص الثاني لو دخلت مع 🧲)",
+        f"🛑 الوقف: تحت أقل نقطة {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
+        f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+        "⚠️ التوقف مو ضمان ارتداد — لو كسر أقل نقطة اطلع",
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]), click=chart(sym), priority=5, tags=["raised_hand"])
+    return 1
 def check_support(yf, state, sym, d1, now):
     nny = now.astimezone(NY)
     m = nny.hour * 60 + nny.minute
@@ -2186,7 +2223,11 @@ def check_support(yf, state, sym, d1, now):
         return 0
     sp = state["hunter"].setdefault("sup", {})
     done = sp.get(sym) if isinstance(sp.get(sym), dict) and sp[sym].get("day") == str(nny.date()) else {"day": str(nny.date()), "k": []}
-    if len(done["k"]) >= 2:
+    if done["k"] and "stop" not in done["k"]:
+        n = check_stopping(yf, state, sym, d1, now, nny, done)   # ✋ بعد 🧲: ننتظر يبدأ يوقف
+        if n:
+            return n
+    if len([k for k in done["k"] if k != "stop"]) >= 2:
         return 0
     if sp.get("_cnt", {}).get("day") == str(nny.date()) and sp["_cnt"]["n"] >= SUP_DAY_CAP:
         return 0
@@ -2219,7 +2260,7 @@ def check_support(yf, state, sym, d1, now):
     elif not (p <= old_low * 1.02):
         return 0                                   # لازم عند أقل قاع سابق (±2%)
     with _lock:
-        done["k"].append(kind); sp[sym] = done
+        done["k"].append(kind); done["t"] = time.time(); sp[sym] = done
         c = sp.get("_cnt") if sp.get("_cnt", {}).get("day") == str(nny.date()) else {"day": str(nny.date()), "n": 0}
         c["n"] += 1; sp["_cnt"] = c
         state["watch"][sym] = time.time()
