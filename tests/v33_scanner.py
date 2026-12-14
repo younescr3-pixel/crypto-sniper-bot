@@ -2194,11 +2194,22 @@ def ext_movers_any(syms, start, end, feed, ref_close, min_up, min_dollars):
                 continue
             last = float(bs[-1]["c"]); hi = max(float(b["h"]) for b in bs)
             dol = sum(float(b["v"]) * float(b.get("vw") or b["c"]) for b in bs)
+            vol = sum(float(b["v"]) for b in bs)
             chg = (last / pc - 1) * 100
             if chg >= min_up and dol >= min_dollars:
-                rows.append({"sym": sym, "pc": pc, "last": last, "hi": hi, "chg": chg, "dol": dol})
+                rows.append({"sym": sym, "pc": pc, "last": last, "hi": hi, "chg": chg, "dol": dol,
+                             "vwap": dol / vol if vol else last, "lo": min(float(b["l"]) for b in bs)})
         time.sleep(0.4)
     return rows
+def top3_levels(r):
+    """منطقة الدخول = حول VWAP البريماركت (فوق إغلاق أمس) | الوقف تحتها | 3 أهداف من قمة البريماركت"""
+    z_lo = max(r["vwap"] * 0.98, r["pc"] * 1.02)
+    z_lo = min(z_lo, r["last"] * 0.99)
+    z_hi = min(z_lo * 1.04, max(r["last"], z_lo * 1.01))
+    stop = max(r["pc"] * 0.98, z_lo * 0.92)
+    rng = max(r["hi"] - z_lo, z_lo * 0.08)
+    t1 = max(r["hi"], z_hi * 1.08)
+    return z_lo, z_hi, stop, t1, t1 + rng * 0.5, t1 + rng
 def send_top3(yf, rows, n_pm):
     if not rows:
         send("🏆 أفضل 3 اليوم — ما فيه شي قوي", f"ما فيه سهم ({fp(MIN_PRICE)}-{fp(MAX_PRICE)}) طالع {TOP3_MIN_UP:.0f}%+ في البريماركت بسيولة كافية",
@@ -2208,8 +2219,14 @@ def send_top3(yf, rows, n_pm):
     for n, (sc, sym, r, why) in enumerate(rows, 1):
         find_exchange(yf, sym)
         news = latest_news(yf, sym)
+        z_lo, z_hi, stop, t1, t2, t3 = top3_levels(r)
+        pc_ = lambda x: f"{(x / z_hi - 1) * 100:+.0f}%"
         lines += [f"{n}. {sym} — {fp(r['last'])} ({r['chg']:+.0f}% عن إغلاق أمس {fp(r['pc'])})",
-                  "   " + " | ".join(why), "   " + news_line(news).replace("\n", " "), ""]
+                  "   " + " | ".join(why),
+                  f"   🟢 منطقة الدخول: {fp(z_lo)} - {fp(z_hi)}",
+                  f"   🎯 الأهداف: {fp(t1)} ({pc_(t1)}) | {fp(t2)} ({pc_(t2)}) | {fp(t3)} ({pc_(t3)})",
+                  f"   🛑 الوقف: كسر {fp(stop)} ({(stop / z_lo - 1) * 100:.0f}%)",
+                  "   " + news_line(news).replace("\n", " "), ""]
         acts.append((f"📈 {sym}", chart(sym)))
     lines += [f"🔎 اخترتهم من {n_pm} سهم طالع في البريماركت",
               "💡 لا تطارد — انتظر رجوع للدعم أو كسر قمة البريماركت بحجم بعد الافتتاح",
