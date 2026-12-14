@@ -2177,89 +2177,70 @@ def check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, 
         liq_line(dol, rv),
     ] + tail), click=chart(sym), priority=5, tags=["white_check_mark"])
     return 1
-SUP_MODE = True        # 🧲 سهم منهار بنى قاع، ونزل لأدنى مستوى وبدأ يوقف — دخول قبل السيولة
-SUP_COLLAPSE = 80.0    # منهار 80%+ من قمة 6 شهور
-SUP_BASE_DAYS = 5      # ما سوّى قاع جديد من 5 أيام على الأقل (وقف عن النزول)
-SUP_NEAR = 3.0         # السعر على بعد 3% أو أقل من القاع
-SUP_SPEC_X = 3.0       # المضارب موجود: يوم حجمه 3× المعتاد في آخر 20 يوم
+SUP_MODE = True        # 🧲 السهم وصل أقل نقطة (قاع جديد) أو أقل قاع سابق (6 شهور) — بدون شروط
+SUP_DAY_CAP = 60       # حماية ntfy: 60 تنبيه 🧲 باليوم بالكثير
 def check_support(yf, state, sym, d1, now):
     nny = now.astimezone(NY)
     m = nny.hour * 60 + nny.minute
-    if nny.weekday() >= 5 or not (9 * 60 + 35 <= m < 19 * 60 + 45):   # الجلسة + الأفتر
+    if nny.weekday() >= 5 or not (4 * 60 <= m < 20 * 60):
         return 0
     sp = state["hunter"].setdefault("sup", {})
-    if sp.get(sym) == str(nny.date()):
+    done = sp.get(sym) if isinstance(sp.get(sym), dict) and sp[sym].get("day") == str(nny.date()) else {"day": str(nny.date()), "k": []}
+    if len(done["k"]) >= 2:
+        return 0
+    if sp.get("_cnt", {}).get("day") == str(nny.date()) and sp["_cnt"]["n"] >= SUP_DAY_CAP:
         return 0
     d1 = d1.dropna(subset=["Close"])
     if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
         return 0
     et = d1.index.tz_convert(NY)
     tday = d1[et.date == nny.date()]
-    prev = d1[(et.date < nny.date()) & ((et.hour * 60 + et.minute) >= 570) & ((et.hour * 60 + et.minute) < 960)]
-    if len(tday) < 20 or not len(prev):
+    prev = d1[(et.date < nny.date()) & ((et.hour * 60 + et.minute) < 960)]
+    if len(tday) < 5 or not len(prev):
         return 0
     p, pc = float(tday["Close"].iloc[-1]), float(prev["Close"].iloc[-1])
     if not (MIN_PRICE <= pc <= MAX_PRICE) or p > float(prev["Low"].min()) * 1.10:
-        return 0                                   # فلتر سريع: بعيد عن القيعان
+        return 0                                   # (فحص سريع للسرعة: بعيد عن القيعان)
     long_base_days(yf, sym, 1.0)
     dd = _cache.get(f"daily_{sym}_{nny.date()}")
-    if dd is None or len(dd) < 40:
+    if dd is None or len(dd) < 10:
         return 0
-    top = float(dd["High"].max())
-    collapse = (1 - p / top) * 100
-    if collapse < SUP_COLLAPSE:
-        return 0                                   # لازم منهار 80%+
     lows = dd["Low"].astype(float)
-    old_low = float(lows.iloc[-30:].min())
-    days_since = len(lows) - 1 - int(np.argmin(lows.iloc[-30:].values)) - (len(lows) - 30)
+    old_low = float(lows.min())                    # أقل قاع سابق (آخر 6 شهور)
+    old_day = lows.idxmin()
     t_low = float(tday["Low"].min())
-    new_low = t_low < old_low                      # 🆕 قاع جديد اليوم
-    base_low = min(old_low, t_low)
-    # ⬇️ أول ما يوصل القاع (قبل يرتد): السعر عند قاع الشهر (±2%) أو عند قاع اليوم الجديد الحين
-    if not (old_low * 0.95 <= p <= old_low * 1.02 and p <= t_low * 1.01):
-        return 0
-    _, b3 = to_bars(tday)
-    i = -1 if b3.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
-    if len(b3) < 3:
-        return 0
-    c0, c1 = b3.iloc[i], b3.iloc[i - 1]
-    rg = float(c0["High"] - c0["Low"])
-    lower = float(min(c0["Open"], c0["Close"]) - c0["Low"])
-    stopping = (float(c0["Close"]) > float(c0["Open"]) or (rg > 0 and lower >= 0.4 * rg)) and float(c0["Low"]) >= float(c1["Low"]) * 0.995
-    w5 = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
-    if p > float(w5["Close"].max()) * 0.985:
-        return 0                                   # لازم يكون نازل للقاع الحين (مو متذبذب عنده)
-    w15 = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
-    if len(w15) < 10 or float(((w15["High"] - w15["Low"]) / w15["Close"] < 0.002).mean()) > CLEAN_MAX_DASH:
-        return 0
-    v = dd["Volume"].astype(float)
-    base_v = float(v.iloc[-40:-20].mean()) or 1.0
-    spec = float(v.iloc[-20:].max()) / base_v
-    if spec < SUP_SPEC_X:
-        return 0
-    reg = tday[(tday.index.tz_convert(NY).hour * 60 + tday.index.tz_convert(NY).minute) >= 570]
-    dol = float((reg["Volume"].fillna(0) * reg["Close"]).sum())
-    if dol < LIQ_MIN_DOL:
-        return 0
+    new_low = t_low < old_low                      # 🆕 أقل نقطة وصلها (قاع جديد)
+    kind = "new" if new_low else "old"
+    if kind in done["k"]:
+        return 0                                   # كل نوع مرة وحدة باليوم
+    if new_low:
+        if p > t_low * 1.01:
+            return 0                               # لازم يكون عند أقل نقطة الحين
+    elif not (p <= old_low * 1.02):
+        return 0                                   # لازم عند أقل قاع سابق (±2%)
     with _lock:
-        sp[sym] = str(nny.date())
+        done["k"].append(kind); sp[sym] = done
+        c = sp.get("_cnt") if sp.get("_cnt", {}).get("day") == str(nny.date()) else {"day": str(nny.date()), "n": 0}
+        c["n"] += 1; sp["_cnt"] = c
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
+    top = float(dd["High"].max())
+    base = min(old_low, t_low)
     lim = p
-    stop = min(old_low, t_low) * 0.95
+    stop = base * 0.95
     t1, t2, t3 = lim * 1.08, lim * 1.15, lim * 1.30
     pct = lambda x: f"{(x / lim - 1) * 100:+.0f}%"
-    send(f"🧲 {sym} سهم منهار وصل {'قاع جديد' if new_low else 'القاع'} — قبل الارتداد | {fp(p)}", "\n".join([
-        (f"📉 منهار {collapse:.0f}% من قمته ({fp(top)}) | 🆕 قاع جديد اليوم {fp(base_low)} (كسر قاع الشهر {fp(old_low)})"
-         if new_low else f"📉 منهار {collapse:.0f}% من قمته ({fp(top)}) | القاع {fp(base_low)} صامد من {days_since} يوم"),
-        f"⬇️ وصل القاع الحين — قبل ما يرتد" + (" (وبدأ يوقف 🕯️)" if stopping else ""),
-        f"🛒 ادخل نص الكمية: أمر محدد (Limit) {fp(lim)} — أو أقل بشوي لو تبي طرف الذيل",
+    reg = tday[(tday.index.tz_convert(NY).hour * 60 + tday.index.tz_convert(NY).minute) >= 570]
+    dol = float((reg["Volume"].fillna(0) * reg["Close"]).sum())
+    send(f"🧲 {sym} {'وصل أقل نقطة — قاع جديد' if new_low else 'وصل أقل قاع سابق'} | {fp(p)}", "\n".join([
+        (f"🆕 أقل نقطة اليوم {fp(t_low)} — كسر أقل قاع سابق {fp(old_low)} ({old_day.strftime('%m/%d')})" if new_low
+         else f"🧱 أقل قاع سابق: {fp(old_low)} (يوم {old_day.strftime('%m/%d')}) — السعر عنده الحين"),
+        f"📉 نازل {(1 - p / top) * 100:.0f}% من قمة 6 شهور ({fp(top)}) | سيولة اليوم {dol / 1e6:.2f}M$",
+        f"🛒 نص الكمية: أمر محدد (Limit) {fp(lim)} — أو أقل بشوي لطرف الذيل",
         f"🛑 الوقف: لو قفلت شمعة تحت {fp(stop)} ({(stop / lim - 1) * 100:.0f}%)",
         f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
-        f"🕵️ المضارب موجود: يوم حجمه {spec:.0f}× المعتاد في آخر 20 يوم | سيولة اليوم {dol / 1e6:.1f}M$",
-        "💡 النص الثاني لما يجيك 💧 (دخلت السيولة) | ولو ما تحرك خلال 45 دقيقة اطلع",
-        *(["⚠️ قاع جديد = ما انختبر قبل — الوقف إجباري"] if new_low else []),
+        "💡 النص الثاني لما يجيك 💧 | ولو ما تحرك خلال 45 دقيقة اطلع",
         "", news_line(news),
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
     ]), click=chart(sym), priority=4, tags=["magnet"])
