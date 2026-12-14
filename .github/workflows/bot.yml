@@ -1877,6 +1877,7 @@ jobs:
                   except Exception as e:
                       log(f"cand build error: {e}")
                   time.sleep(600)
+          CA_EXIT_ALERT = False   # 🔴 تنبيه "جني ربح — نزل 15% من القمة" موقّف (طلب المستخدم)
           GEN_MODE = True   # ⚡ أي سهم (0.70$-5$) يطلع +10% عن إغلاق أمس بنشاط — حتى لو مو من المرشحين
           GEN_UP = 10.0
           GEN_ACT_MIN = 3
@@ -1913,7 +1914,7 @@ jobs:
                           f"🔢 فلوت {info['float'] / 1e6:.1f}M | 📉 {info['from_high']:.0f}% عن القمة"
                           + (" | 🔁 طار قبل" if info["prior"] else "") + f" | {'⭐' * min(info['score'], 6)}",
                           f"🛑 وقف مقترح: {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
-                          f"🎯 يجيك تنبيه لو وصل +100% ({fp(pc * 2)})، و🔴 لو نزل {CA_TRAIL:.0f}% من القمة",
+                          f"🎯 يجيك تنبيه لو وصل +100% ({fp(pc * 2)})",
                           "⚠️ هالأسهم ترجع بسرعة — جني الربح مهم",
                           "", news_line(news),
                       ] + tail), click=chart(sym), priority=5, tags=["rocket"])
@@ -1930,7 +1931,7 @@ jobs:
                       "💡 فكر تجني جزء من الربح",
                   ] + tail), click=chart(sym), priority=5, tags=["dart"])
                   n += 1
-              if "exit" not in al and peak > al["entry"] * 1.05 and p <= peak * (1 - CA_TRAIL / 100):
+              if CA_EXIT_ALERT and "exit" not in al and peak > al["entry"] * 1.05 and p <= peak * (1 - CA_TRAIL / 100):
                   al["exit"] = time.time()
                   send(f"🔴 جني ربح {sym} — نزل {CA_TRAIL:.0f}% من القمة | {fp(p)}", "\n".join([
                       f"📉 القمة {fp(peak)} ← الحين {fp(p)}",
@@ -1998,7 +1999,7 @@ jobs:
                   f"🧱 اخترق المقاومة {fp(res)} — لو رجع تحتها الاختراق فشل",
                   (f"🔢 فلوت {fl / 1e6:.1f}M" if fl else "🔢 الفلوت غير معروف") + " | ⚠️ مو من قائمة المرشحين",
                   f"🛑 وقف مقترح: {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
-                  f"🎯 يجيك تنبيه لو وصل +100% ({fp(pc * 2)})، و🔴 لو نزل {CA_TRAIL:.0f}% من القمة",
+                  f"🎯 يجيك تنبيه لو وصل +100% ({fp(pc * 2)})",
                   "⚠️ تأكد من السيولة قبل تدخل — بعض هالأسهم ضعيفة التداول",
                   "", news_line(news),
               ] + tail), click=chart(sym), priority=5, tags=["zap"])
