@@ -2056,9 +2056,8 @@ def check_demand(yf, state, sym, d1, now):
     n = check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
     if zone_done:
         return n
-    low3 = float(tday["Low"].iloc[-3:].min())       # ذيل لمس المنطقة في آخر 3 دقايق، أو السعر قريب منها
-    touched = low3 <= z_hi * 1.01
-    if not (touched or p <= z_hi * 1.03) or not (z_lo * 0.97 <= p <= z_hi * 1.04):
+    # 🟢 ننبه وهو يقرّب من المنطقة (قبل يوصلها الذيل) عشان تلحق تحط أمر شراء محدد
+    if not (z_lo * 0.97 <= p <= z_hi * 1.06):
         return n
     second = bool(rec)
     if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
@@ -2070,15 +2069,20 @@ def check_demand(yf, state, sym, d1, now):
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
-    pct = lambda x: f"{(x / p - 1) * 100:+.0f}%"
-    title = f"🟢🟢 {sym} رجوع ثاني لمنطقة الطلب (قاع مزدوج) | {fp(p)}" if second else f"🟢 {sym} رجع لمنطقة الطلب | {fp(p)}"
+    lim = min(hi - 0.5 * rng, p) * 1.005           # 🛒 طرف الذيل المتوقع: تصحيح 50% (+0.5% عشان ينفّذ)
+    sl = (hi - 0.618 * rng) * 0.98                  # الوقف تحت المنطقة
+    pct = lambda x: f"{(x / lim - 1) * 100:+.0f}%"
+    where = "داخل المنطقة الحين" if p <= z_hi else f"فوق المنطقة بـ {(p / z_hi - 1) * 100:.0f}%"
+    title = (f"🟢🟢 {sym} رجوع ثاني لمنطقة الطلب (قاع مزدوج) | {fp(p)}" if second
+             else f"🟢 {sym} يقرّب من منطقة الطلب | {fp(p)}")
     send(title, "\n".join([
-        f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح",
-        f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)} (تصحيح 38%-62%)",
-        liq_line(dol, rv),
+        f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح — {where}",
+        f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)}",
+        f"🛒 حط أمر شراء محدد (Limit): {fp(lim)} ← طرف الذيل المتوقع",
+        f"🛑 الوقف: {fp(sl)} ({(sl / lim - 1) * 100:.0f}%) — حطه أول ما ينفّذ الشراء",
         f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
-        f"🛑 الوقف: كسر {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
-        "💡 لا تدخل على طول — يجيك ✅ لما تقفل شمعة 3د بذيل سفلي من المنطقة",
+        liq_line(dol, rv),
+        "💡 لا تشتري بأمر سوق | ولو ما وصل للأمر وارتد، يجيك ✅ لما تقفل شمعة بذيل",
         *(["🔁 ارتد من المنطقة قبل ورجع لها — المشترين يدافعون عنها"] if second else []),
         "", news_line(news),
     ] + tail), click=chart(sym), priority=4, tags=["green_circle"])
