@@ -9,6 +9,9 @@ on:
       sig_up:
         description: "صعود الشمعة عن افتتاحها %"
         default: "8"
+      syms:
+        description: "أسهم معيّنة (اختياري)"
+        default: ""
       vol_x:
         description: "الحجم × المعتاد"
         default: "3"
@@ -30,6 +33,7 @@ jobs:
           DAYS: ${{ github.event.inputs.days }}
           SIG_UP: ${{ github.event.inputs.sig_up }}
           VOL_X: ${{ github.event.inputs.vol_x }}
+          SYMS: ${{ github.event.inputs.syms }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

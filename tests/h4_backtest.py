@@ -26,6 +26,7 @@ VOL_X = float(os.environ.get("VOL_X", "3"))
 WAIT_H = 8           # ننتظر الرجوع للمنطقة 8 ساعات تداول كحد أقصى
 HOLD_MIN = 2 * 960   # أقصى مدة للصفقة: يومين تداول (دقايق مع البري/الأفتر)
 MAX_SIG = 4000
+SYMS = [x for x in os.environ.get("SYMS", "").upper().replace(",", " ").split() if x]
 
 
 def log(*a):
@@ -102,7 +103,7 @@ def signals_for(sym, h1):
         for t, r in hrs.iterrows():
             cum_v += r["v"]; hi = max(hi, r["h"]); lo = min(lo, r["l"])
             if (r["c"] > prev["h"] and r["c"] >= o4 * (1 + SIG_UP / 100) and cum_v >= VOL_X * avg
-                    and 0.70 <= r["c"] <= 6):
+                    and (SYMS or 0.70 <= r["c"] <= 6)):
                 zone, stop = float(prev["h"]), float(lo)
                 risk = (zone - stop) / zone * 100
                 if not (1.5 <= risk <= 25):
@@ -165,7 +166,7 @@ def walk(df, entry, sig):
 def main():
     end = datetime.now(timezone.utc) - timedelta(minutes=30)
     start = end - timedelta(days=DAYS)
-    uni = universe()
+    uni = SYMS or universe()
     log(f"الأسهم: {len(uni)} | من {start.date()} | إشارة: كسر قمة السابقة + {SIG_UP}% + حجم {VOL_X}×")
     sigs = []
     for k in range(0, len(uni), 50):
@@ -206,6 +207,9 @@ def main():
             log(f"  يوم {n}/{len(by_day)} | صفقات {len(rows)}")
     df = pd.DataFrame(rows)
     df.to_csv("h4_trades.csv", index=False)
+    if SYMS:
+        pd.set_option("display.width", 250); pd.set_option("display.max_columns", 30)
+        log(df[["sym", "t", "sig_px", "zone", "stop", "t1", "t2", "now_t1", "zone_entry", "zone_t1", "zone_t2", "zone_mfe", "missed_run"]].round(3).to_string())
     report(df)
 
 
