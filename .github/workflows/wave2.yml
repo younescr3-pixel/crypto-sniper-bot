@@ -1,0 +1,27 @@
+name: بحث الموجة الثانية (رجوع للدعم)
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "كم يوم"
+        default: "730"
+jobs:
+  wave2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q yfinance pandas numpy
+      - run: python tests/wave2.py
+        env:
+          ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+          DAYS: ${{ github.event.inputs.days }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wave2
+          path: wave2.csv
