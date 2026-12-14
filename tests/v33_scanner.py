@@ -2177,9 +2177,11 @@ def check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, 
         liq_line(dol, rv),
     ] + tail), click=chart(sym), priority=5, tags=["white_check_mark"])
     return 1
-SUP_MODE = True        # 🧲 يقرّب من دعم قوي (قاع آخر 5 أيام) — دخول قبل السيولة
-SUP_NEAR = 4.0         # على بعد 4% أو أقل فوق الدعم
-SUP_SPEC_X = 3.0       # المضارب موجود: يوم حجمه 3× المعتاد في آخر 10 أيام
+SUP_MODE = True        # 🧲 سهم منهار بنى قاع، ونزل لأدنى مستوى وبدأ يوقف — دخول قبل السيولة
+SUP_COLLAPSE = 80.0    # منهار 80%+ من قمة 6 شهور
+SUP_BASE_DAYS = 5      # ما سوّى قاع جديد من 5 أيام على الأقل (وقف عن النزول)
+SUP_NEAR = 3.0         # السعر على بعد 3% أو أقل من القاع
+SUP_SPEC_X = 3.0       # المضارب موجود: يوم حجمه 3× المعتاد في آخر 20 يوم
 def check_support(yf, state, sym, d1, now):
     nny = now.astimezone(NY)
     m = nny.hour * 60 + nny.minute
@@ -2197,26 +2199,41 @@ def check_support(yf, state, sym, d1, now):
     if len(tday) < 20 or not len(prev):
         return 0
     p, pc = float(tday["Close"].iloc[-1]), float(prev["Close"].iloc[-1])
-    if not (MIN_PRICE <= pc <= MAX_PRICE) or p > float(prev["Low"].min()) * 1.08:
+    if not (MIN_PRICE <= pc <= MAX_PRICE) or p > float(prev["Low"].min()) * 1.10:
         return 0                                   # فلتر سريع: بعيد عن القيعان
     long_base_days(yf, sym, 1.0)
     dd = _cache.get(f"daily_{sym}_{nny.date()}")
-    if dd is None or len(dd) < 30:
+    if dd is None or len(dd) < 40:
         return 0
-    sup = float(dd["Low"].iloc[-5:].min())
-    sup_day = dd["Low"].iloc[-5:].idxmin()
-    if not (sup * 1.003 <= p <= sup * (1 + SUP_NEAR / 100)) or float(tday["Low"].min()) < sup * 0.99:
-        return 0                                   # لازم فوق الدعم وقريب منه، وما انكسر اليوم
+    top = float(dd["High"].max())
+    collapse = (1 - p / top) * 100
+    if collapse < SUP_COLLAPSE:
+        return 0                                   # لازم منهار 80%+
+    lows = dd["Low"].astype(float)
+    base_low = float(lows.iloc[-30:].min())
+    days_since = len(lows) - 1 - int(np.argmin(lows.iloc[-30:].values)) - (len(lows) - 30)
+    if days_since < SUP_BASE_DAYS:
+        return 0                                   # لسه يسوّي قيعان جديدة (ما بنى قاع)
+    if not (base_low * 0.995 <= p <= base_low * (1 + SUP_NEAR / 100)) or float(tday["Low"].min()) < base_low * 0.97:
+        return 0                                   # لازم عند القاع وما انكسر
+    _, b3 = to_bars(tday)
+    i = -1 if b3.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
+    if len(b3) < 3:
+        return 0
+    c0, c1 = b3.iloc[i], b3.iloc[i - 1]
+    rg = float(c0["High"] - c0["Low"])
+    lower = float(min(c0["Open"], c0["Close"]) - c0["Low"])
+    stopping = (float(c0["Close"]) > float(c0["Open"]) or (rg > 0 and lower >= 0.4 * rg)) and float(c0["Low"]) >= float(c1["Low"]) * 0.995
+    if not stopping:
+        return 0                                   # لازم يبدأ يوقف: شمعة خضراء أو ذيل سفلي وما سوّى قاع أدنى
     w15 = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
-    if p > float(w15["Close"].max()) * 0.985:
-        return 0                                   # لازم يكون نازل للدعم الحين
     if len(w15) < 10 or float(((w15["High"] - w15["Low"]) / w15["Close"] < 0.002).mean()) > CLEAN_MAX_DASH:
-        return 0                                   # تداول حقيقي (مو شموع منقطة)
+        return 0
     v = dd["Volume"].astype(float)
-    base = float(v.iloc[-30:-10].mean()) or 1.0
-    spec = float(v.iloc[-10:].max()) / base
+    base_v = float(v.iloc[-40:-20].mean()) or 1.0
+    spec = float(v.iloc[-20:].max()) / base_v
     if spec < SUP_SPEC_X:
-        return 0                                   # ما فيه أثر مضارب في آخر 10 أيام
+        return 0
     reg = tday[(tday.index.tz_convert(NY).hour * 60 + tday.index.tz_convert(NY).minute) >= 570]
     dol = float((reg["Volume"].fillna(0) * reg["Close"]).sum())
     if dol < LIQ_MIN_DOL:
@@ -2226,19 +2243,18 @@ def check_support(yf, state, sym, d1, now):
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
-    lim = sup * 1.005
-    stop = sup * 0.97
-    hi_today = float(tday["High"].max())
-    t1, t2 = lim * 1.05, lim * 1.10
-    t3 = max(hi_today, lim * 1.15)
+    lim = min(p, base_low * 1.01)
+    stop = base_low * 0.97
+    t1, t2, t3 = lim * 1.08, lim * 1.15, lim * 1.30
     pct = lambda x: f"{(x / lim - 1) * 100:+.0f}%"
-    send(f"🧲 {sym} يقرّب من دعم قوي — دخول قبل السيولة | {fp(p)}", "\n".join([
-        f"🧱 الدعم: {fp(sup)} = قاع آخر 5 أيام (يوم {sup_day.strftime('%m/%d')}) — السهم فوقه بـ {(p / sup - 1) * 100:.1f}% ونازل له",
-        f"🛒 حط أمر شراء محدد (Limit): {fp(lim)}",
+    send(f"🧲 {sym} سهم منهار عند القاع وبدأ يوقف — قبل السيولة | {fp(p)}", "\n".join([
+        f"📉 منهار {collapse:.0f}% من قمته ({fp(top)}) | بنى قاع عند {fp(base_low)} وما كسره من {days_since} يوم",
+        f"🕯️ آخر شمعة 3د {'خضراء' if float(c0['Close']) > float(c0['Open']) else 'بذيل سفلي'} — البيع بدأ يوقف",
+        f"🛒 ادخل نص الكمية: أمر محدد (Limit) {fp(lim)}",
         f"🛑 الوقف: لو قفلت شمعة تحت {fp(stop)} ({(stop / lim - 1) * 100:.0f}%)",
         f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
-        f"🕵️ المضارب موجود: يوم حجمه {spec:.0f}× المعتاد في آخر 10 أيام | سيولة اليوم {dol / 1e6:.1f}M$",
-        "💡 دخول قبل السيولة = أرخص بس بدون تأكيد — لو دخلت السيولة بعدها يجيك 💧",
+        f"🕵️ المضارب موجود: يوم حجمه {spec:.0f}× المعتاد في آخر 20 يوم | سيولة اليوم {dol / 1e6:.1f}M$",
+        "💡 النص الثاني لما يجيك 💧 (دخلت السيولة) | ولو ما تحرك خلال 45 دقيقة اطلع",
         "", news_line(news),
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
     ]), click=chart(sym), priority=4, tags=["magnet"])
