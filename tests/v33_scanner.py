@@ -2177,6 +2177,72 @@ def check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, 
         liq_line(dol, rv),
     ] + tail), click=chart(sym), priority=5, tags=["white_check_mark"])
     return 1
+SUP_MODE = True        # 🧲 يقرّب من دعم قوي (قاع آخر 5 أيام) — دخول قبل السيولة
+SUP_NEAR = 4.0         # على بعد 4% أو أقل فوق الدعم
+SUP_SPEC_X = 3.0       # المضارب موجود: يوم حجمه 3× المعتاد في آخر 10 أيام
+def check_support(yf, state, sym, d1, now):
+    nny = now.astimezone(NY)
+    m = nny.hour * 60 + nny.minute
+    if nny.weekday() >= 5 or not (9 * 60 + 35 <= m < 15 * 60 + 45):
+        return 0
+    sp = state["hunter"].setdefault("sup", {})
+    if sp.get(sym) == str(nny.date()):
+        return 0
+    d1 = d1.dropna(subset=["Close"])
+    if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+        return 0
+    et = d1.index.tz_convert(NY)
+    tday = d1[et.date == nny.date()]
+    prev = d1[(et.date < nny.date()) & ((et.hour * 60 + et.minute) >= 570) & ((et.hour * 60 + et.minute) < 960)]
+    if len(tday) < 20 or not len(prev):
+        return 0
+    p, pc = float(tday["Close"].iloc[-1]), float(prev["Close"].iloc[-1])
+    if not (MIN_PRICE <= pc <= MAX_PRICE) or p > float(prev["Low"].min()) * 1.08:
+        return 0                                   # فلتر سريع: بعيد عن القيعان
+    long_base_days(yf, sym, 1.0)
+    dd = _cache.get(f"daily_{sym}_{nny.date()}")
+    if dd is None or len(dd) < 30:
+        return 0
+    sup = float(dd["Low"].iloc[-5:].min())
+    sup_day = dd["Low"].iloc[-5:].idxmin()
+    if not (sup * 1.003 <= p <= sup * (1 + SUP_NEAR / 100)) or float(tday["Low"].min()) < sup * 0.99:
+        return 0                                   # لازم فوق الدعم وقريب منه، وما انكسر اليوم
+    w15 = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
+    if p > float(w15["Close"].max()) * 0.985:
+        return 0                                   # لازم يكون نازل للدعم الحين
+    if len(w15) < 10 or float(((w15["High"] - w15["Low"]) / w15["Close"] < 0.002).mean()) > CLEAN_MAX_DASH:
+        return 0                                   # تداول حقيقي (مو شموع منقطة)
+    v = dd["Volume"].astype(float)
+    base = float(v.iloc[-30:-10].mean()) or 1.0
+    spec = float(v.iloc[-10:].max()) / base
+    if spec < SUP_SPEC_X:
+        return 0                                   # ما فيه أثر مضارب في آخر 10 أيام
+    reg = tday[(tday.index.tz_convert(NY).hour * 60 + tday.index.tz_convert(NY).minute) >= 570]
+    dol = float((reg["Volume"].fillna(0) * reg["Close"]).sum())
+    if dol < LIQ_MIN_DOL:
+        return 0
+    with _lock:
+        sp[sym] = str(nny.date())
+        state["watch"][sym] = time.time()
+    find_exchange(yf, sym)
+    news = latest_news(yf, sym)
+    lim = sup * 1.005
+    stop = sup * 0.97
+    hi_today = float(tday["High"].max())
+    t1, t2 = lim * 1.05, lim * 1.10
+    t3 = max(hi_today, lim * 1.15)
+    pct = lambda x: f"{(x / lim - 1) * 100:+.0f}%"
+    send(f"🧲 {sym} يقرّب من دعم قوي — دخول قبل السيولة | {fp(p)}", "\n".join([
+        f"🧱 الدعم: {fp(sup)} = قاع آخر 5 أيام (يوم {sup_day.strftime('%m/%d')}) — السهم فوقه بـ {(p / sup - 1) * 100:.1f}% ونازل له",
+        f"🛒 حط أمر شراء محدد (Limit): {fp(lim)}",
+        f"🛑 الوقف: لو قفلت شمعة تحت {fp(stop)} ({(stop / lim - 1) * 100:.0f}%)",
+        f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+        f"🕵️ المضارب موجود: يوم حجمه {spec:.0f}× المعتاد في آخر 10 أيام | سيولة اليوم {dol / 1e6:.1f}M$",
+        "💡 دخول قبل السيولة = أرخص بس بدون تأكيد — لو دخلت السيولة بعدها يجيك 💧",
+        "", news_line(news),
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]), click=chart(sym), priority=4, tags=["magnet"])
+    return 1
 def low_5d_daily(yf, sym):
     long_base_days(yf, sym, 1.0)
     d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
@@ -2568,6 +2634,7 @@ def check_pine(yf, state, sym, d1, now):
         return (check_ah(yf, state, sym, d1, now) if AH_LIVE else 0) + \
                (check_cand(yf, state, sym, d1, now) if CAND_MODE else 0) + \
                (check_demand(yf, state, sym, d1, now) if DEM_MODE else 0) + \
+               (check_support(yf, state, sym, d1, now) if SUP_MODE else 0) + \
                (check_liq(yf, state, sym, d1, now) if LIQ_MODE else 0)
     if LONG_MODE:
         return check_longcandle(yf, state, sym, d1, now)
