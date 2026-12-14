@@ -2371,6 +2371,75 @@ jobs:
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
               ]), click=chart(sym), priority=4, tags=["magnet"])
               return 1
+          END_MODE = True        # 🔚 نهاية النزول: أول قاع بعد نزول قوي (قبل ما يروح عرضي)
+          END_DROP = 8.0         # نزل 8%+ من قمة اليوم
+          END_MIN_MIN = 30       # النزول أخذ 30 دقيقة+ (موجة نزول، مو شمعة وحدة)
+          END_DAY_CAP = 40
+          def check_dropend(yf, state, sym, d1, now):
+              nny = now.astimezone(NY)
+              m = nny.hour * 60 + nny.minute
+              if nny.weekday() >= 5 or not (4 * 60 <= m < 20 * 60):
+                  return 0
+              ed = state["hunter"].setdefault("dropend", {})
+              if ed.get(sym) == str(nny.date()):
+                  return 0                                   # أول قاع بس — مرة وحدة باليوم
+              if ed.get("_cnt", {}).get("day") == str(nny.date()) and ed["_cnt"]["n"] >= END_DAY_CAP:
+                  return 0
+              d1 = d1.dropna(subset=["Close"])
+              if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+                  return 0
+              et = d1.index.tz_convert(NY)
+              tday = d1[et.date == nny.date()]
+              prev = d1[(et.date < nny.date()) & ((et.hour * 60 + et.minute) < 960)]
+              if len(tday) < 30 or not len(prev):
+                  return 0
+              pc = float(prev["Close"].iloc[-1])
+              if not (MIN_PRICE <= pc <= MAX_PRICE):
+                  return 0
+              hi_t = tday["High"].idxmax(); hi = float(tday["High"].max())
+              after = tday[tday.index > hi_t]
+              if len(after) < 10:
+                  return 0
+              lo_t = after["Low"].idxmin(); lo = float(after["Low"].min())
+              drop = (1 - lo / hi) * 100
+              if drop < END_DROP or (lo_t - hi_t) < pd.Timedelta(minutes=END_MIN_MIN):
+                  return 0
+              # القاع توه صاير (آخر 3-9 دقايق) والسعر عنده — لحظة الوقوف الأولى
+              age = (tday.index[-1] - lo_t).total_seconds() / 60
+              p = float(tday["Close"].iloc[-1])
+              if not (3 <= age <= 9) or p > lo * 1.015:
+                  return 0
+              _, b3 = to_bars(tday)
+              i = -1 if b3.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
+              if len(b3) < 3:
+                  return 0
+              c0 = b3.iloc[i]
+              rg = float(c0["High"] - c0["Low"])
+              if float(c0["Low"]) < lo * 0.999 and not (float(c0["Close"]) >= float(c0["Low"]) + 0.5 * rg):
+                  return 0                                   # آخر شمعة لسه تسوّي قاع وتقفل تحت — ما وقف
+              w = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=10)]
+              if len(w) < 6:
+                  return 0                                   # تداول حقيقي (مو شموع متقطعة)
+              with _lock:
+                  ed[sym] = str(nny.date())
+                  c = ed.get("_cnt") if ed.get("_cnt", {}).get("day") == str(nny.date()) else {"day": str(nny.date()), "n": 0}
+                  c["n"] += 1; ed["_cnt"] = c
+                  state["watch"][sym] = time.time()
+              find_exchange(yf, sym)
+              stop = lo * 0.98
+              t1 = lo + 0.382 * (hi - lo); t2 = lo + 0.5 * (hi - lo); t3 = hi
+              pct = lambda x: f"{(x / p - 1) * 100:+.0f}%"
+              mins = int((lo_t - hi_t).total_seconds() // 60)
+              send(f"🔚 {sym} نهاية النزول — أول قاع | {fp(p)}", "\n".join([
+                  f"📉 نزل {drop:.0f}% من قمة اليوم {fp(hi)} إلى {fp(lo)} خلال {mins} دقيقة",
+                  f"⏸️ ما سوّى قاع جديد من {int(age)} دقايق — هذي أول وقفة (قبل ما يروح عرضي)",
+                  f"🛒 دخول: {fp(p)} — أو أمر محدد عند {fp(lo * 1.003)}",
+                  f"🛑 الوقف: تحت القاع {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
+                  f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+                  "⚠️ أول قاع ممكن ينكسر — لو قفلت شمعة تحته اطلع",
+                  f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+              ]), click=chart(sym), priority=4, tags=["end"])
+              return 1
           def low_5d_daily(yf, sym):
               long_base_days(yf, sym, 1.0)
               d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
@@ -2763,6 +2832,7 @@ jobs:
                          (check_cand(yf, state, sym, d1, now) if CAND_MODE else 0) + \
                          (check_demand(yf, state, sym, d1, now) if DEM_MODE else 0) + \
                          (check_support(yf, state, sym, d1, now) if SUP_MODE else 0) + \
+                         (check_dropend(yf, state, sym, d1, now) if END_MODE else 0) + \
                          (check_liq(yf, state, sym, d1, now) if LIQ_MODE else 0)
               if LONG_MODE:
                   return check_longcandle(yf, state, sym, d1, now)
