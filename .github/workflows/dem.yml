@@ -4,11 +4,11 @@ on:
 jobs:
   dem:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - run: pip install -q yfinance pandas numpy
-      - run: python tests/dem_dbg.py AKAN TWG VATE ILAG MSAI GNLN
+      - run: python tests/replay_today.py
