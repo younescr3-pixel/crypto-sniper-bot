@@ -1857,7 +1857,8 @@ def check_cand(yf, state, sym, d1, now):
     act = int((d1.index > d1.index[-1] - pd.Timedelta(minutes=5)).sum())
     n = 0
     if "run" not in al:
-        if chg >= CA_RUN_UP and act >= CA_ACT_MIN:
+        ok, res = breakout(yf, sym, tday, p) if chg >= CA_RUN_UP and act >= CA_ACT_MIN else (False, 0)
+        if ok:
             with _lock:
                 al.update(run=time.time(), entry=p, peak=p)
                 state["watch"][sym] = time.time()
@@ -1866,6 +1867,7 @@ def check_cand(yf, state, sym, d1, now):
             stop = max(pc * 1.10, p * 0.85)
             send(f"🚀 مرشح يطير — {sym} {chg:+.0f}% | {fp(p)}", "\n".join([
                 f"📈 {chg:+.1f}% عن إغلاق أمس {fp(pc)} — وفيه صفقات متواصلة ({act} من آخر 5 دقايق)",
+                f"🧱 اخترق المقاومة {fp(res)} — لو رجع تحتها الاختراق فشل",
                 f"🔢 فلوت {info['float'] / 1e6:.1f}M | 📉 {info['from_high']:.0f}% عن القمة"
                 + (" | 🔁 طار قبل" if info["prior"] else "") + f" | {'⭐' * min(info['score'], 6)}",
                 f"🛑 وقف مقترح: {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
@@ -1894,6 +1896,21 @@ def check_cand(yf, state, sym, d1, now):
         ] + tail), click=chart(sym), priority=5, tags=["red_circle"])
         n += 1
     return n
+BRK_DAYS = 5   # المقاومة = أعلى قمة في آخر 5 أيام (وقمة اليوم قبل آخر 15 دقيقة)
+def breakout(yf, sym, tday, p):
+    """🧱 اختراق مقاومة: السعر فوق المقاومة الحين، وكان تحتها في آخر 15 دقيقة (أو أول صفقات اليوم)"""
+    long_base_days(yf, sym, 1.0)
+    d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
+    r5 = float(d["High"].iloc[-BRK_DAYS:].max()) if d is not None and not d.empty else 0.0
+    win = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
+    before = tday[tday.index < win.index[0]]
+    pre_hi = float(before["High"].max()) if len(before) else 0.0
+    res = max(r5, pre_hi)
+    if res <= 0 or p <= res * 1.005:
+        return False, res
+    first = len(before) == 0
+    crossed = len(win) > 1 and float(win["Close"].iloc[:-1].min()) <= res
+    return (first or crossed), res
 def check_gen(yf, state, sym, d1, now):
     """⚡ تنبيه عام: أي سهم يطلع +10% (بري ماركت أو الجلسة) — مرة وحدة باليوم"""
     nny = now.astimezone(NY)
@@ -1916,10 +1933,8 @@ def check_gen(yf, state, sym, d1, now):
     act = int((d1.index > d1.index[-1] - pd.Timedelta(minutes=5)).sum())
     if chg < GEN_UP or act < GEN_ACT_MIN:
         return 0
-    # ⏱️ بداية الحركة بس: كان تحت +10% في آخر 15 دقيقة، أو أول صفقة اليوم قبل أقل من 15 دقيقة
-    win = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
-    fresh = len(win) == len(tday) or float(win["Close"].iloc[:-1].min() if len(win) > 1 else p) < pc * (1 + GEN_UP / 100)
-    if not fresh:
+    ok, res = breakout(yf, sym, tday, p)          # 🧱 بس لما يخترق المقاومة
+    if not ok:
         return 0
     cs = state["hunter"].setdefault("cand", {})
     if cs.get("day") != str(today):
@@ -1938,6 +1953,7 @@ def check_gen(yf, state, sym, d1, now):
     tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
     send(f"⚡ سهم يطلع — {sym} {chg:+.0f}% | {fp(p)}", "\n".join([
         f"📈 {chg:+.1f}% عن إغلاق أمس {fp(pc)} — وفيه صفقات متواصلة ({act} من آخر 5 دقايق)",
+        f"🧱 اخترق المقاومة {fp(res)} — لو رجع تحتها الاختراق فشل",
         (f"🔢 فلوت {fl / 1e6:.1f}M" if fl else "🔢 الفلوت غير معروف") + " | ⚠️ مو من قائمة المرشحين",
         f"🛑 وقف مقترح: {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
         f"🎯 يجيك تنبيه لو وصل +100% ({fp(pc * 2)})، و🔴 لو نزل {CA_TRAIL:.0f}% من القمة",
