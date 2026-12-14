@@ -1860,7 +1860,7 @@ def check_cand(yf, state, sym, d1, now):
     if "run" not in al:
         ok, res = breakout(yf, sym, tday, p) if chg >= CA_RUN_UP and act >= CA_ACT_MIN else (False, 0)
         lok, dol, rv = high_liquidity(yf, sym, tday, now) if ok else (False, 0, 0)
-        if ok and lok:
+        if ok and lok and clean_candles(tday):
             with _lock:
                 al.update(run=time.time(), entry=p, peak=p)
                 state["watch"][sym] = time.time()
@@ -1929,6 +1929,23 @@ def high_liquidity(yf, sym, tday, now):
     avg = float(dd["Volume"].iloc[-20:].mean()) if dd is not None and not dd.empty else 0.0
     rv = vol / avg if avg > 0 else 0.0
     return (dol >= LIQ_MIN_DOL and rv >= LIQ_MIN_RVOL), dol, rv
+CLEAN_MIN_PRESENT = 0.8   # 🕯️ شموع واضحة: صفقات في 80% من الدقايق
+CLEAN_MAX_DASH = 0.3      # والشموع "المنقطة" (بدون مدى) أقل من 30%
+STRONG_BODY = 3.0         # وفيه شمعة 3 دقايق خضراء جسمها 3%+
+def clean_candles(seg, minutes=30):
+    """شموع حقيقية مو منقطة: نشاط مستمر + مدى واضح + شمعة صعود قوية"""
+    if not len(seg):
+        return False
+    w = seg[seg.index >= seg.index[-1] - pd.Timedelta(minutes=minutes)]
+    span = max((w.index[-1] - w.index[0]).total_seconds() / 60 + 1, 1)
+    if len(w) / min(span, minutes) < CLEAN_MIN_PRESENT:
+        return False
+    rng = (w["High"] - w["Low"]) / w["Close"].clip(lower=1e-9)
+    if float((rng < 0.002).mean()) > CLEAN_MAX_DASH:
+        return False
+    b3 = w.resample("3min").agg({"Open": "first", "Close": "last"}).dropna()
+    body = (b3["Close"] / b3["Open"] - 1) * 100
+    return bool((body >= STRONG_BODY).any())
 def liq_line(dol, rv):
     return f"💵 سيولة اليوم {dol / 1e6:.1f}M$ | الحجم {rv:.1f}× المعتاد" if dol else "💵 بريماركت (الحجم يتأكد بعد الافتتاح)"
 def check_gen(yf, state, sym, d1, now):
@@ -1957,7 +1974,7 @@ def check_gen(yf, state, sym, d1, now):
     if not ok:
         return 0
     lok, dol, rv = high_liquidity(yf, sym, tday, now)
-    if not lok:
+    if not lok or not clean_candles(tday):
         return 0
     cs = state["hunter"].setdefault("cand", {})
     if cs.get("day") != str(today):
@@ -2034,8 +2051,11 @@ def check_demand(yf, state, sym, d1, now):
     if not (touched or p <= z_hi * 1.03) or not (z_lo * 0.97 <= p <= z_hi * 1.04):
         return 0
     lok, dol, rv = high_liquidity(yf, sym, tday, now)
-    if not lok:
-        return 0
+    if not lok or not clean_candles(tday[tday.index <= hi_t]):
+        return 0                                   # الطلعة لازم شموع واضحة قوية (مو منقطة)
+    w = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
+    if len(w) < 10 or float(((w["High"] - w["Low"]) / w["Close"] < 0.002).mean()) > CLEAN_MAX_DASH:
+        return 0                                   # والحين فيه تداول حقيقي (مو شموع ميتة)
     second = bool(rec)
     if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
         since = tday[tday.index >= pd.Timestamp(rec["t"], unit="s", tz="UTC")]
