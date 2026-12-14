@@ -250,7 +250,7 @@ jobs:
           EXT_ACT_X = 2.0      # والنشاط ضعف المعتاد
           RUN_MINUTES = 50
           BROAD_MAX_STOCKS = 5000   # كان 2500 ويقص الأسهم القليلة التداول مثل XPON
-          BROAD_MIN_AVG_VOL = 20_000
+          BROAD_MIN_AVG_VOL = 5_000   # نلقط الأسهم القليلة التداول مثل MSAI و XPON
           FAST_EVERY_SEC = 60
           FAST_MIN_CHANGE = 8.0
           UNI_EVERY_SEC = 120
@@ -1846,8 +1846,9 @@ jobs:
               lst = {sym: info for _, _, sym, info in out[:CA_WATCH_N]}
               with _lock:
                   keep = cs.get("alerted", {}) if cs.get("day") == day else {}   # ما نكرر تنبيه جا اليوم
+                  gen = cs.get("gen", {}) if cs.get("day") == day else {}
                   cs.clear()
-                  cs.update(day=day, list=lst, alerted=keep, built=time.time(), links=True, uv=2)
+                  cs.update(day=day, list=lst, alerted=keep, gen=gen, built=time.time(), links=True, uv=2)
               log(f"🎯 مرشحين: {len(lst)}")
               if not lst:
                   return
@@ -1876,11 +1877,14 @@ jobs:
                   except Exception as e:
                       log(f"cand build error: {e}")
                   time.sleep(600)
+          GEN_MODE = True   # ⚡ أي سهم (0.70$-5$) يطلع +10% عن إغلاق أمس بنشاط — حتى لو مو من المرشحين
+          GEN_UP = 10.0
+          GEN_ACT_MIN = 3
           def check_cand(yf, state, sym, d1, now):
-              cs = state["hunter"].get("cand") or {}
-              info = (cs.get("list") or {}).get(sym)
+              cs = state["hunter"].setdefault("cand", {})
+              info = (cs.get("list") or {}).get(sym) or (cs.get("gen") or {}).get(sym)
               if not info:
-                  return 0
+                  return check_gen(yf, state, sym, d1, now) if GEN_MODE else 0
               d1 = d1.dropna(subset=["Close"])
               if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
                   return 0
@@ -1932,6 +1936,52 @@ jobs:
                   ] + tail), click=chart(sym), priority=5, tags=["red_circle"])
                   n += 1
               return n
+          def check_gen(yf, state, sym, d1, now):
+              """⚡ تنبيه عام: أي سهم يطلع +10% (بري ماركت أو الجلسة) — مرة وحدة باليوم"""
+              nny = now.astimezone(NY)
+              m = nny.hour * 60 + nny.minute
+              if nny.weekday() >= 5 or not (4 * 60 <= m < 16 * 60):
+                  return 0
+              d1 = d1.dropna(subset=["Close"])
+              if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+                  return 0
+              et = d1.index.tz_convert(NY)
+              today = nny.date()
+              tday = d1[et.date == today]
+              prev = d1[(et.date < today) & ((et.hour * 60 + et.minute) < 16 * 60)]
+              if not len(tday) or not len(prev):
+                  return 0
+              pc, p = float(prev["Close"].iloc[-1]), float(tday["Close"].iloc[-1])
+              if not (MIN_PRICE <= pc <= MAX_PRICE) or pc <= 0:
+                  return 0
+              chg = (p / pc - 1) * 100
+              act = int((d1.index > d1.index[-1] - pd.Timedelta(minutes=5)).sum())
+              if chg < GEN_UP or act < GEN_ACT_MIN:
+                  return 0
+              cs = state["hunter"].setdefault("cand", {})
+              if cs.get("day") != str(today):
+                  return 0                                   # ننتظر قائمة اليوم تنبني (عشان ما تنمسح التنبيهات)
+              fl = float(_cache.get("shares", {}).get(sym) or 0)
+              info = {"pc": pc, "float": fl, "from_high": 0.0, "prior": False, "rv": 0.0, "score": 0, "gen": True}
+              with _lock:
+                  if sym in cs.setdefault("gen", {}):
+                      return 0
+                  cs["gen"][sym] = info
+                  cs.setdefault("alerted", {})[sym] = {"run": time.time(), "entry": p, "peak": p}
+                  state["watch"][sym] = time.time()
+              find_exchange(yf, sym)
+              news = latest_news(yf, sym)
+              stop = max(pc * 1.02, p * 0.85)
+              tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
+              send(f"⚡ سهم يطلع — {sym} {chg:+.0f}% | {fp(p)}", "\n".join([
+                  f"📈 {chg:+.1f}% عن إغلاق أمس {fp(pc)} — وفيه صفقات متواصلة ({act} من آخر 5 دقايق)",
+                  (f"🔢 فلوت {fl / 1e6:.1f}M" if fl else "🔢 الفلوت غير معروف") + " | ⚠️ مو من قائمة المرشحين",
+                  f"🛑 وقف مقترح: {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
+                  f"🎯 يجيك تنبيه لو وصل +100% ({fp(pc * 2)})، و🔴 لو نزل {CA_TRAIL:.0f}% من القمة",
+                  "⚠️ تأكد من السيولة قبل تدخل — بعض هالأسهم ضعيفة التداول",
+                  "", news_line(news),
+              ] + tail), click=chart(sym), priority=5, tags=["zap"])
+              return 1
           def low_5d_daily(yf, sym):
               long_base_days(yf, sym, 1.0)
               d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
