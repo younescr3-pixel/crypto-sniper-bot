@@ -2090,15 +2090,22 @@ def check_demand(yf, state, sym, d1, now):
     return n + 1
 RED3_N = 3            # 🔻 3 شموع 3د حمراء متتالية بعد الطلعة، رايحة لمنطقة الطلب
 RED3_MAX = 2
+RED_FAST_DROP = 4.0   # أو شمعة/شمعتين حمراء نزلت 4%+
 def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t):
     """🔻 الطلعة خلصت ونزلت 3 شموع حمراء رايحة للطلب — حط أوامرك المحددة الحين (قبل الذيل)"""
     _, b = to_bars(tday[tday.index >= hi_t])
     i = -1 if b.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
     if len(b) < RED3_N + (1 if i == -2 else 0):
         return 0
-    last = b.iloc[len(b) + i - RED3_N + 1: len(b) + i + 1]
-    if len(last) < RED3_N or not bool((last["Close"] < last["Open"]).all()):
+    closed = b.iloc[:len(b) + i + 1]
+    k = 0                                          # كم شمعة حمراء متتالية في الآخر
+    while k < min(RED3_N, len(closed)) and float(closed["Close"].iloc[-1 - k]) < float(closed["Open"].iloc[-1 - k]):
+        k += 1
+    if k == 0:
         return 0
+    drop = (float(closed["Close"].iloc[-1]) / float(closed["Open"].iloc[-k]) - 1) * 100
+    if not (k >= RED3_N or drop <= -RED_FAST_DROP):
+        return 0                                   # 3 شموع حمراء، أو شمعة/شمعتين نزلوا بقوة
     bt = b.index[i]
     if pd.Timestamp(nny) - (bt + pd.Timedelta(minutes=BAR_MIN)) > pd.Timedelta(minutes=4):
         return 0
@@ -2119,7 +2126,7 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
     avg = (l1 + l2 + l3) / 3
     sl = l3 * 0.97
     pct = lambda x: f"{(x / avg - 1) * 100:+.0f}%"
-    send(f"🔻 {sym} نزل {RED3_N} شموع رايح لمنطقة الطلب — حط أوامرك | {fp(p)}", "\n".join([
+    send(f"🔻 {sym} نازل {'شمعة' if k == 1 else ('شمعتين' if k == 2 else f'{k} شموع')} رايح لمنطقة الطلب ({drop:.0f}%) — حط أوامرك | {fp(p)}", "\n".join([
         f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) — والحين نازل ({(p / l1 - 1) * 100:.0f}% فوق المنطقة)",
         "🛒 قسّم الكمية على 3 أوامر شراء محددة (Limit):",
         f"   1️⃣ {fp(l1)} (ثلث)  2️⃣ {fp(l2)} (ثلث)  3️⃣ {fp(l3)} (ثلث)",
