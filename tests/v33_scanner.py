@@ -2213,10 +2213,11 @@ def check_support(yf, state, sym, d1, now):
     old_low = float(lows.iloc[-30:].min())
     days_since = len(lows) - 1 - int(np.argmin(lows.iloc[-30:].values)) - (len(lows) - 30)
     t_low = float(tday["Low"].min())
-    new_low = t_low < old_low                      # 🆕 قاع جديد اليوم (بداية دخول الناس)
+    new_low = t_low < old_low                      # 🆕 قاع جديد اليوم
     base_low = min(old_low, t_low)
-    if not (base_low * 0.995 <= p <= base_low * (1 + SUP_NEAR / 100)):
-        return 0                                   # لازم عند القاع
+    # ⬇️ أول ما يوصل القاع (قبل يرتد): السعر عند قاع الشهر (±2%) أو عند قاع اليوم الجديد الحين
+    if not (old_low * 0.95 <= p <= old_low * 1.02 and p <= t_low * 1.01):
+        return 0
     _, b3 = to_bars(tday)
     i = -1 if b3.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
     if len(b3) < 3:
@@ -2225,8 +2226,9 @@ def check_support(yf, state, sym, d1, now):
     rg = float(c0["High"] - c0["Low"])
     lower = float(min(c0["Open"], c0["Close"]) - c0["Low"])
     stopping = (float(c0["Close"]) > float(c0["Open"]) or (rg > 0 and lower >= 0.4 * rg)) and float(c0["Low"]) >= float(c1["Low"]) * 0.995
-    if not stopping:
-        return 0                                   # لازم يبدأ يوقف: شمعة خضراء أو ذيل سفلي وما سوّى قاع أدنى
+    w5 = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
+    if p > float(w5["Close"].max()) * 0.985:
+        return 0                                   # لازم يكون نازل للقاع الحين (مو متذبذب عنده)
     w15 = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
     if len(w15) < 10 or float(((w15["High"] - w15["Low"]) / w15["Close"] < 0.002).mean()) > CLEAN_MAX_DASH:
         return 0
@@ -2244,15 +2246,15 @@ def check_support(yf, state, sym, d1, now):
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
-    lim = min(p, base_low * 1.01)
-    stop = base_low * 0.97
+    lim = p
+    stop = min(old_low, t_low) * 0.95
     t1, t2, t3 = lim * 1.08, lim * 1.15, lim * 1.30
     pct = lambda x: f"{(x / lim - 1) * 100:+.0f}%"
-    send(f"🧲 {sym} سهم منهار عند {'قاع جديد' if new_low else 'القاع'} وبدأ يوقف — قبل السيولة | {fp(p)}", "\n".join([
+    send(f"🧲 {sym} سهم منهار وصل {'قاع جديد' if new_low else 'القاع'} — قبل الارتداد | {fp(p)}", "\n".join([
         (f"📉 منهار {collapse:.0f}% من قمته ({fp(top)}) | 🆕 قاع جديد اليوم {fp(base_low)} (كسر قاع الشهر {fp(old_low)})"
          if new_low else f"📉 منهار {collapse:.0f}% من قمته ({fp(top)}) | القاع {fp(base_low)} صامد من {days_since} يوم"),
-        f"🕯️ آخر شمعة 3د {'خضراء' if float(c0['Close']) > float(c0['Open']) else 'بذيل سفلي'} — البيع بدأ يوقف",
-        f"🛒 ادخل نص الكمية: أمر محدد (Limit) {fp(lim)}",
+        f"⬇️ وصل القاع الحين — قبل ما يرتد" + (" (وبدأ يوقف 🕯️)" if stopping else ""),
+        f"🛒 ادخل نص الكمية: أمر محدد (Limit) {fp(lim)} — أو أقل بشوي لو تبي طرف الذيل",
         f"🛑 الوقف: لو قفلت شمعة تحت {fp(stop)} ({(stop / lim - 1) * 100:.0f}%)",
         f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
         f"🕵️ المضارب موجود: يوم حجمه {spec:.0f}× المعتاد في آخر 20 يوم | سيولة اليوم {dol / 1e6:.1f}M$",
