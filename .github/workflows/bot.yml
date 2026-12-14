@@ -1956,7 +1956,7 @@ jobs:
               first = len(before) == 0
               crossed = len(win) > 1 and float(win["Close"].iloc[:-1].min()) <= res
               return (first or crossed), res
-          LIQ_MIN_DOL = 1_000_000   # 💵 سيولة اليوم (الجلسة الرسمية) مليون دولار أو أكثر
+          LIQ_MIN_DOL = 300_000     # 💵 سيولة اليوم (الجلسة الرسمية) 300 ألف دولار أو أكثر
           LIQ_MIN_RVOL = 2.0        # وحجم اليوم ضعف المعتاد أو أكثر
           def high_liquidity(yf, sym, tday, now):
               """💵 سيولة عالية اليوم: يرجع (صح/غلط، الدولارات، × المعتاد). في البريماركت ياهو ما يعطي حجم ← نعديه"""
