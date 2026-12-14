@@ -2216,6 +2216,45 @@ def check_stopping(yf, state, sym, d1, now, nny, done):
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
     ]), click=chart(sym), priority=5, tags=["raised_hand"])
     return 1
+PLIQ_BODY = 3.0        # 💧 بالسعر: شمعة 3د خضراء جسمها 3%+ تكسر قمم آخر 3 شموع
+def check_price_liq(yf, state, sym, d1, now, nny, done):
+    """💧 خارج الجلسة (ما فيه حجم من ياهو): ارتداد قوي بالسعر من القاع بعد 🧲"""
+    d1 = d1.dropna(subset=["Close"])
+    if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+        return 0
+    since = d1[d1.index >= pd.Timestamp(done.get("t", 0), unit="s", tz="UTC") - pd.Timedelta(minutes=5)]
+    since = since[since.index.tz_convert(NY).date == nny.date()]
+    if len(since) < 6:
+        return 0
+    _, b3 = to_bars(since)
+    i = -1 if b3.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
+    if len(b3) < 5:
+        return 0
+    c = b3.iloc[i]; prev3 = b3.iloc[i - 3:i] if i == -1 else b3.iloc[i - 3:i]
+    body = (float(c["Close"]) / float(c["Open"]) - 1) * 100
+    if body < PLIQ_BODY or float(c["Close"]) <= float(prev3["High"].max()):
+        return 0
+    bt = b3.index[i]
+    act = int(((since.index >= bt) & (since.index < bt + pd.Timedelta(minutes=BAR_MIN))).sum())
+    if act < 2:
+        return 0                                   # لازم صفقات في دقيقتين من الثلاث (مو صفقة وحدة)
+    lo = float(since["Low"].min()); p = float(c["Close"])
+    sp = state["hunter"]["sup"]
+    with _lock:
+        done["k"].append("pliq"); sp[sym] = done
+        state["watch"][sym] = time.time()
+    stop = lo * 0.97
+    t1, t2, t3 = p * 1.08, p * 1.15, p * 1.30
+    pct = lambda x: f"{(x / p - 1) * 100:+.0f}%"
+    send(f"💧 {sym} ارتداد قوي من القاع (بالسعر) | {fp(p)}", "\n".join([
+        f"🕯️ شمعة 3د خضراء +{body:.1f}% كسرت قمم آخر 3 شموع — من القاع {fp(lo)}",
+        f"🛒 دخول: {fp(p)} (النص الثاني لو دخلت مع 🧲)",
+        f"🛑 الوقف: تحت أقل نقطة {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
+        f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+        f"⚠️ {session_name()}: الحجم ما يتأكد (ياهو ما يعطيه) — التداول قليل، استخدم أمر محدد",
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]), click=chart(sym), priority=5, tags=["droplet"])
+    return 1
 def check_support(yf, state, sym, d1, now):
     nny = now.astimezone(NY)
     m = nny.hour * 60 + nny.minute
@@ -2225,6 +2264,10 @@ def check_support(yf, state, sym, d1, now):
     done = sp.get(sym) if isinstance(sp.get(sym), dict) and sp[sym].get("day") == str(nny.date()) else {"day": str(nny.date()), "k": []}
     if done["k"] and "stop" not in done["k"]:
         n = check_stopping(yf, state, sym, d1, now, nny, done)   # ✋ بعد 🧲: ننتظر يبدأ يوقف
+        if n:
+            return n
+    if done["k"] and "pliq" not in done["k"] and not (9 * 60 + 30 <= m < 16 * 60):
+        n = check_price_liq(yf, state, sym, d1, now, nny, done)  # 💧 بالسعر (بري/أفتر: ما فيه حجم)
         if n:
             return n
     if len([k for k in done["k"] if k != "stop"]) >= 2:
