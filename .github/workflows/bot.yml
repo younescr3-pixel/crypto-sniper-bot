@@ -2058,8 +2058,7 @@ jobs:
                   rec = dm[sym] = {"day": rec, "n": 1, "t": time.time()}
               if rec and rec.get("day") != str(nny.date()):
                   rec = None
-              if rec and rec["n"] >= DEM_MAX:
-                  return 0
+              zone_done = bool(rec and rec["n"] >= DEM_MAX)
               d1 = d1.dropna(subset=["Close"])
               if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
                   return 0
@@ -2088,29 +2087,32 @@ jobs:
               z_hi, z_lo, stop = hi - 0.382 * rng, hi - 0.618 * rng, hi - 0.786 * rng
               if float(after["Low"].min()) <= stop:
                   return 0
-              low3 = float(tday["Low"].iloc[-3:].min())       # ذيل لمس المنطقة في آخر 3 دقايق، أو السعر قريب منها
-              touched = low3 <= z_hi * 1.01
-              if not (touched or p <= z_hi * 1.03) or not (z_lo * 0.97 <= p <= z_hi * 1.04):
-                  return 0
               lok, dol, rv = high_liquidity(yf, sym, tday, now)
               if not lok or not clean_candles(tday[tday.index <= hi_t]):
                   return 0                                   # الطلعة لازم شموع واضحة قوية (مو منقطة)
               w = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
               if len(w) < 10 or float(((w["High"] - w["Low"]) / w["Close"] < 0.002).mean()) > CLEAN_MAX_DASH:
                   return 0                                   # والحين فيه تداول حقيقي (مو شموع ميتة)
+              t1, t2, t3 = hi - 0.236 * rng, hi, hi + 0.272 * rng
+              tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
+              n = check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
+              if zone_done:
+                  return n
+              low3 = float(tday["Low"].iloc[-3:].min())       # ذيل لمس المنطقة في آخر 3 دقايق، أو السعر قريب منها
+              touched = low3 <= z_hi * 1.01
+              if not (touched or p <= z_hi * 1.03) or not (z_lo * 0.97 <= p <= z_hi * 1.04):
+                  return n
               second = bool(rec)
               if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
                   since = tday[tday.index >= pd.Timestamp(rec["t"], unit="s", tz="UTC")]
                   if not len(since) or float(since["High"].max()) < z_hi * 1.05:
-                      return 0
+                      return n
               with _lock:
                   dm[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time()}
                   state["watch"][sym] = time.time()
               find_exchange(yf, sym)
               news = latest_news(yf, sym)
-              t1, t2, t3 = hi - 0.236 * rng, hi, hi + 0.272 * rng
               pct = lambda x: f"{(x / p - 1) * 100:+.0f}%"
-              tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
               title = f"🟢🟢 {sym} رجوع ثاني لمنطقة الطلب (قاع مزدوج) | {fp(p)}" if second else f"🟢 {sym} رجع لمنطقة الطلب | {fp(p)}"
               send(title, "\n".join([
                   f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح",
@@ -2118,10 +2120,50 @@ jobs:
                   liq_line(dol, rv),
                   f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
                   f"🛑 الوقف: كسر {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
-                  "💡 لا تدخل على طول — انتظر شمعة بذيل سفلي تقفل فوق المنطقة",
-                  *(["🔁 ارتد من المنطقة قبل ورجع لها — المشترين يدافعون عنها (آخر تنبيه لهالسهم اليوم)"] if second else []),
+                  "💡 لا تدخل على طول — يجيك ✅ لما تقفل شمعة 3د بذيل سفلي من المنطقة",
+                  *(["🔁 ارتد من المنطقة قبل ورجع لها — المشترين يدافعون عنها"] if second else []),
                   "", news_line(news),
               ] + tail), click=chart(sym), priority=4, tags=["green_circle"])
+              return n + 1
+          WICK_MAX = 2          # ✅ تنبيه ذيل الارتداد: مرتين بالكثير لكل سهم باليوم
+          WICK_MIN_RANGE = 1.5  # مدى الشمعة 1.5%+ (شمعة واضحة)
+          def check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail):
+              """✅ شمعة 3 دقايق مقفلة: ذيلها نزل لمنطقة الطلب ورجع، وقفلت فوق — هذي لحظة الدخول"""
+              _, b = to_bars(tday)
+              if len(b) < 3:
+                  return 0
+              i = -1 if b.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2   # آخر شمعة مقفلة
+              bar, bt = b.iloc[i], b.index[i]
+              if pd.Timestamp(nny) - (bt + pd.Timedelta(minutes=BAR_MIN)) > pd.Timedelta(minutes=4):
+                  return 0                                   # الشمعة قديمة
+              o, h, l, c = (float(bar[k]) for k in ("Open", "High", "Low", "Close"))
+              rg = h - l
+              if rg <= 0 or rg / c * 100 < WICK_MIN_RANGE:
+                  return 0
+              lower = min(o, c) - l
+              if not (stop < l <= z_hi * 1.01 and lower >= 0.5 * rg and c >= l + 0.6 * rg and c >= z_lo and c >= o * 0.995):
+                  return 0
+              wk = state["hunter"].setdefault("wick", {})
+              rec = wk.get(sym)
+              if rec and rec.get("day") != str(nny.date()):
+                  rec = None
+              key = str(bt)
+              if rec and (rec["n"] >= WICK_MAX or rec.get("bar") == key):
+                  return 0
+              with _lock:
+                  wk[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "bar": key}
+                  state["watch"][sym] = time.time()
+              find_exchange(yf, sym)
+              sl = l * 0.99
+              pct = lambda x: f"{(x / c - 1) * 100:+.0f}%"
+              send(f"✅ {sym} ارتد بذيل من منطقة الطلب — دخول | {fp(c)}", "\n".join([
+                  f"🕯️ شمعة 3د نزلت لين {fp(l)} ورجعت قفلت {fp(c)} — ذيل {lower / c * 100:.1f}%",
+                  f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)} | طار اليوم من {fp(pc)} إلى {fp(hi)}",
+                  f"💰 دخول: {fp(c)}",
+                  f"🛑 الوقف: تحت طرف الذيل {fp(sl)} ({(sl / c - 1) * 100:.0f}%)",
+                  f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+                  liq_line(dol, rv),
+              ] + tail), click=chart(sym), priority=5, tags=["white_check_mark"])
               return 1
           def low_5d_daily(yf, sym):
               long_base_days(yf, sym, 1.0)
