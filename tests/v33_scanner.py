@@ -1916,6 +1916,11 @@ def check_gen(yf, state, sym, d1, now):
     act = int((d1.index > d1.index[-1] - pd.Timedelta(minutes=5)).sum())
     if chg < GEN_UP or act < GEN_ACT_MIN:
         return 0
+    # ⏱️ بداية الحركة بس: كان تحت +10% في آخر 15 دقيقة، أو أول صفقة اليوم قبل أقل من 15 دقيقة
+    win = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
+    fresh = len(win) == len(tday) or float(win["Close"].iloc[:-1].min() if len(win) > 1 else p) < pc * (1 + GEN_UP / 100)
+    if not fresh:
+        return 0
     cs = state["hunter"].setdefault("cand", {})
     if cs.get("day") != str(today):
         return 0                                   # ننتظر قائمة اليوم تنبني (عشان ما تنمسح التنبيهات)
