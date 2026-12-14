@@ -2096,6 +2096,7 @@ jobs:
               t1, t2, t3 = hi - 0.236 * rng, hi, hi + 0.272 * rng
               tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
               n = check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
+              n += check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t)
               if zone_done:
                   return n
               # 🟢 ننبه وهو يقرّب من المنطقة (قبل يوصلها الذيل) عشان تلحق تحط أمر شراء محدد
@@ -2129,6 +2130,48 @@ jobs:
                   "", news_line(news),
               ] + tail), click=chart(sym), priority=4, tags=["green_circle"])
               return n + 1
+          RED3_N = 3            # 🔻 3 شموع 3د حمراء متتالية بعد الطلعة، رايحة لمنطقة الطلب
+          RED3_MAX = 2
+          def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t):
+              """🔻 الطلعة خلصت ونزلت 3 شموع حمراء رايحة للطلب — حط أوامرك المحددة الحين (قبل الذيل)"""
+              _, b = to_bars(tday[tday.index >= hi_t])
+              i = -1 if b.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
+              if len(b) < RED3_N + (1 if i == -2 else 0):
+                  return 0
+              last = b.iloc[len(b) + i - RED3_N + 1: len(b) + i + 1]
+              if len(last) < RED3_N or not bool((last["Close"] < last["Open"]).all()):
+                  return 0
+              bt = b.index[i]
+              if pd.Timestamp(nny) - (bt + pd.Timedelta(minutes=BAR_MIN)) > pd.Timedelta(minutes=4):
+                  return 0
+              p = float(tday["Close"].iloc[-1])
+              l1, l2, l3 = hi - 0.382 * rng, hi - 0.5 * rng, hi - 0.618 * rng
+              if not (l1 < p <= l1 * 1.12):
+                  return 0                                   # لازم يكون فوق المنطقة ورايح لها (مو بعيد ومو داخلها)
+              rd = state["hunter"].setdefault("red3", {})
+              rec = rd.get(sym)
+              if rec and rec.get("day") != str(nny.date()):
+                  rec = None
+              if rec and (rec["n"] >= RED3_MAX or time.time() - rec.get("t", 0) < 30 * 60):
+                  return 0
+              with _lock:
+                  rd[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time()}
+                  state["watch"][sym] = time.time()
+              find_exchange(yf, sym)
+              avg = (l1 + l2 + l3) / 3
+              sl = l3 * 0.97
+              pct = lambda x: f"{(x / avg - 1) * 100:+.0f}%"
+              send(f"🔻 {sym} نزل {RED3_N} شموع رايح لمنطقة الطلب — حط أوامرك | {fp(p)}", "\n".join([
+                  f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) — والحين نازل ({(p / l1 - 1) * 100:.0f}% فوق المنطقة)",
+                  "🛒 قسّم الكمية على 3 أوامر شراء محددة (Limit):",
+                  f"   1️⃣ {fp(l1)} (ثلث)  2️⃣ {fp(l2)} (ثلث)  3️⃣ {fp(l3)} (ثلث)",
+                  f"   متوسط دخولك لو تنفّذت كلها: {fp(avg)}",
+                  f"🛑 الوقف: {fp(sl)} ({(sl / avg - 1) * 100:.0f}% من المتوسط) — حطه أول ما ينفّذ أي أمر",
+                  f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+                  liq_line(dol, rv),
+                  "💡 الذيل ينزل لأوامرك وتنفّذ لحالها — ولو ارتد قبلها يجيك ✅",
+              ] + tail), click=chart(sym), priority=5, tags=["small_red_triangle_down"])
+              return 1
           WICK_MAX = 2          # ✅ تنبيه ذيل الارتداد: مرتين بالكثير لكل سهم باليوم
           WICK_MIN_RANGE = 1.5  # مدى الشمعة 1.5%+ (شمعة واضحة)
           def check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail):
