@@ -429,6 +429,27 @@ def news_items(yf, sym):
     except Exception as e:
         log(f"news {sym} failed: {e}")
     return sorted(out, key=lambda x: -x[1])
+NEWS_MAX_PRICE = 10.0   # 📰 الأخبار تجي على الأسهم لين 10$
+def news_list(yf):
+    """قائمة الأخبار: من 0.70$ إلى 10$ (أوسع من قائمة التنبيهات)"""
+    if _cache.get("news_t", 0) > time.time() - 6 * 3600 and _cache.get("news_uni"):
+        return _cache["news_uni"]
+    syms = []
+    try:
+        from yfinance import EquityQuery as Q
+        q = Q("and", [Q("eq", ["region", "us"]), Q("btwn", ["intradayprice", MIN_PRICE, NEWS_MAX_PRICE]),
+                      Q("gt", ["avgdailyvol3m", BROAD_MIN_AVG_VOL])])
+        for offset in range(0, BROAD_MAX_STOCKS, 250):
+            quotes = yf.screen(q, offset=offset, size=250, sortField="avgdailyvol3m", sortAsc=False).get("quotes", [])
+            syms += [x["symbol"] for x in quotes if x.get("symbol", "").isalpha()]
+            if len(quotes) < 250:
+                break
+    except Exception as e:
+        log(f"news list failed: {e}")
+    if syms:
+        _cache.update(news_t=time.time(), news_uni=sorted(set(syms)))
+        log(f"news list: {len(_cache['news_uni'])} stocks")
+    return _cache.get("news_uni", [])
 def news_loop(yf, state, stop_at):
     while time.time() < stop_at:
         t0 = time.time()
@@ -436,7 +457,7 @@ def news_loop(yf, state, stop_at):
             watch = set(state["watch"])
             syms = list(dict.fromkeys(list(state["watch"]) + list(state["hot"])))[:200]
         found = []                                   # (sym, title, ts)
-        uni = set(_cache.get("broad") or [])
+        uni = set(_cache.get("broad") or []) | set(news_list(yf))
         if ALPACA_KEY and uni:
             # 📰 كل أخبار السوق (بدون تحديد أسهم) ونفلتر على أسهمنا تحت السعر المحدد
             items = alpaca_news(None, NEWS_MAX_AGE_MIN, limit=50)
