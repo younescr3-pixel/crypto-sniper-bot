@@ -2008,7 +2008,7 @@ DEM_MIN_BARS = 45    # لازم السهم فيه صفقات في 60 دقيقة 
 DEM_MAX = 2          # تنبيهين بالكثير لكل سهم باليوم (الثاني بعد ارتداد واضح)   # طار 20%+ عن إغلاق أمس
 def check_demand(yf, state, sym, d1, now):
     nny = now.astimezone(NY)
-    if nny.weekday() >= 5 or not (4 * 60 <= nny.hour * 60 + nny.minute < 16 * 60):
+    if nny.weekday() >= 5 or not (4 * 60 <= nny.hour * 60 + nny.minute < 20 * 60):   # بري + جلسة + أفتر
         return 0
     dm = state["hunter"].setdefault("dem", {})
     rec = dm.get(sym)
@@ -2185,7 +2185,7 @@ SUP_SPEC_X = 3.0       # المضارب موجود: يوم حجمه 3× المع
 def check_support(yf, state, sym, d1, now):
     nny = now.astimezone(NY)
     m = nny.hour * 60 + nny.minute
-    if nny.weekday() >= 5 or not (9 * 60 + 35 <= m < 15 * 60 + 45):
+    if nny.weekday() >= 5 or not (9 * 60 + 35 <= m < 19 * 60 + 45):   # الجلسة + الأفتر
         return 0
     sp = state["hunter"].setdefault("sup", {})
     if sp.get(sym) == str(nny.date()):
