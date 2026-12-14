@@ -5,6 +5,11 @@ S = importlib.util.module_from_spec(spec); spec.loader.exec_module(S)
 sym = sys.argv[1]; R = ZoneInfo("Asia/Riyadh")
 uni = S.broad_list(yf)
 print("in universe:", sym in uni, "| universe size", len(uni), "| shares:", S._cache.get("shares", {}).get(sym))
+try:
+    _i = S.yf.Ticker(sym).info if hasattr(S, "yf") else __import__("yfinance").Ticker(sym).info
+    print("info avgvol3m:", _i.get("averageDailyVolume3Month"), "| avgvol10d:", _i.get("averageDailyVolume10Day"), "| mcap:", _i.get("marketCap"), "| float:", _i.get("floatShares"), "| exch:", _i.get("exchange"), "| type:", _i.get("quoteType"))
+except Exception as e:
+    print("info fail", e)
 info = yf.Ticker(sym).fast_info
 print("last price", info.get("lastPrice"), "prev close", info.get("previousClose"))
 d1 = yf.download(sym, period="2d", interval="1m", prepost=True, progress=False, auto_adjust=False)
