@@ -2252,12 +2252,13 @@ jobs:
               if collapse < SUP_COLLAPSE:
                   return 0                                   # لازم منهار 80%+
               lows = dd["Low"].astype(float)
-              base_low = float(lows.iloc[-30:].min())
+              old_low = float(lows.iloc[-30:].min())
               days_since = len(lows) - 1 - int(np.argmin(lows.iloc[-30:].values)) - (len(lows) - 30)
-              if days_since < SUP_BASE_DAYS:
-                  return 0                                   # لسه يسوّي قيعان جديدة (ما بنى قاع)
-              if not (base_low * 0.995 <= p <= base_low * (1 + SUP_NEAR / 100)) or float(tday["Low"].min()) < base_low * 0.97:
-                  return 0                                   # لازم عند القاع وما انكسر
+              t_low = float(tday["Low"].min())
+              new_low = t_low < old_low                      # 🆕 قاع جديد اليوم (بداية دخول الناس)
+              base_low = min(old_low, t_low)
+              if not (base_low * 0.995 <= p <= base_low * (1 + SUP_NEAR / 100)):
+                  return 0                                   # لازم عند القاع
               _, b3 = to_bars(tday)
               i = -1 if b3.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
               if len(b3) < 3:
@@ -2289,14 +2290,16 @@ jobs:
               stop = base_low * 0.97
               t1, t2, t3 = lim * 1.08, lim * 1.15, lim * 1.30
               pct = lambda x: f"{(x / lim - 1) * 100:+.0f}%"
-              send(f"🧲 {sym} سهم منهار عند القاع وبدأ يوقف — قبل السيولة | {fp(p)}", "\n".join([
-                  f"📉 منهار {collapse:.0f}% من قمته ({fp(top)}) | بنى قاع عند {fp(base_low)} وما كسره من {days_since} يوم",
+              send(f"🧲 {sym} سهم منهار عند {'قاع جديد' if new_low else 'القاع'} وبدأ يوقف — قبل السيولة | {fp(p)}", "\n".join([
+                  (f"📉 منهار {collapse:.0f}% من قمته ({fp(top)}) | 🆕 قاع جديد اليوم {fp(base_low)} (كسر قاع الشهر {fp(old_low)})"
+                   if new_low else f"📉 منهار {collapse:.0f}% من قمته ({fp(top)}) | القاع {fp(base_low)} صامد من {days_since} يوم"),
                   f"🕯️ آخر شمعة 3د {'خضراء' if float(c0['Close']) > float(c0['Open']) else 'بذيل سفلي'} — البيع بدأ يوقف",
                   f"🛒 ادخل نص الكمية: أمر محدد (Limit) {fp(lim)}",
                   f"🛑 الوقف: لو قفلت شمعة تحت {fp(stop)} ({(stop / lim - 1) * 100:.0f}%)",
                   f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
                   f"🕵️ المضارب موجود: يوم حجمه {spec:.0f}× المعتاد في آخر 20 يوم | سيولة اليوم {dol / 1e6:.1f}M$",
                   "💡 النص الثاني لما يجيك 💧 (دخلت السيولة) | ولو ما تحرك خلال 45 دقيقة اطلع",
+                  *(["⚠️ قاع جديد = ما انختبر قبل — الوقف إجباري"] if new_low else []),
                   "", news_line(news),
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
               ]), click=chart(sym), priority=4, tags=["magnet"])
