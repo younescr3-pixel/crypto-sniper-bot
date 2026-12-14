@@ -2003,6 +2003,54 @@ jobs:
                   "", news_line(news),
               ] + tail), click=chart(sym), priority=5, tags=["zap"])
               return 1
+          DEM_MODE = True      # 🟢 سهم طار اليوم ورجع لمنطقة الطلب (تصحيح 50%-61.8% من حركة اليوم)
+          DEM_MIN_RUN = 20.0   # طار 20%+ عن إغلاق أمس
+          def check_demand(yf, state, sym, d1, now):
+              nny = now.astimezone(NY)
+              if nny.weekday() >= 5 or not (4 * 60 <= nny.hour * 60 + nny.minute < 16 * 60):
+                  return 0
+              dm = state["hunter"].setdefault("dem", {})
+              if dm.get(sym) == str(nny.date()):
+                  return 0
+              d1 = d1.dropna(subset=["Close"])
+              if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+                  return 0
+              et = d1.index.tz_convert(NY)
+              tday = d1[et.date == nny.date()]
+              prev = d1[(et.date < nny.date()) & ((et.hour * 60 + et.minute) < 16 * 60)]
+              if len(tday) < 15 or not len(prev):
+                  return 0
+              pc, p = float(prev["Close"].iloc[-1]), float(tday["Close"].iloc[-1])
+              if not (MIN_PRICE <= pc <= MAX_PRICE):
+                  return 0
+              hi_t = tday["High"].idxmax(); hi = float(tday["High"].max())
+              if hi < pc * (1 + DEM_MIN_RUN / 100):
+                  return 0
+              before, after = tday[tday.index < hi_t], tday[tday.index > hi_t]
+              if len(after) < 5 or (tday.index[-1] - hi_t) < pd.Timedelta(minutes=10):
+                  return 0                                   # لازم يكون صار له تصحيح بعد القمة
+              base = min(pc, float(before["Low"].min()) if len(before) else pc)
+              rng = hi - base
+              z_hi, z_lo, stop = hi - 0.5 * rng, hi - 0.618 * rng, hi - 0.786 * rng
+              if float(after["Low"].min()) <= stop or not (z_lo * 0.99 <= p <= z_hi * 1.02):
+                  return 0
+              with _lock:
+                  dm[sym] = str(nny.date())
+                  state["watch"][sym] = time.time()
+              find_exchange(yf, sym)
+              news = latest_news(yf, sym)
+              t1, t2, t3 = hi - 0.236 * rng, hi, hi + 0.272 * rng
+              pct = lambda x: f"{(x / p - 1) * 100:+.0f}%"
+              tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
+              send(f"🟢 {sym} رجع لمنطقة الطلب | {fp(p)}", "\n".join([
+                  f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح",
+                  f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)} (تصحيح 50%-61.8%)",
+                  f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+                  f"🛑 الوقف: كسر {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
+                  "💡 لا تدخل على طول — انتظر شمعة بذيل سفلي تقفل فوق المنطقة",
+                  "", news_line(news),
+              ] + tail), click=chart(sym), priority=4, tags=["green_circle"])
+              return 1
           def low_5d_daily(yf, sym):
               long_base_days(yf, sym, 1.0)
               d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
@@ -2393,6 +2441,7 @@ jobs:
               if CAND_MODE or LIQ_MODE:
                   return (check_ah(yf, state, sym, d1, now) if AH_LIVE else 0) + \
                          (check_cand(yf, state, sym, d1, now) if CAND_MODE else 0) + \
+                         (check_demand(yf, state, sym, d1, now) if DEM_MODE else 0) + \
                          (check_liq(yf, state, sym, d1, now) if LIQ_MODE else 0)
               if LONG_MODE:
                   return check_longcandle(yf, state, sym, d1, now)
