@@ -2005,8 +2005,8 @@ jobs:
               ] + tail), click=chart(sym), priority=5, tags=["zap"])
               return 1
           DEM_MODE = True      # 🟢 سهم طار اليوم ورجع لمنطقة الطلب (تصحيح 50%-61.8% من حركة اليوم)
-          DEM_MIN_RUN = 20.0
-          DEM_MIN_BARS = 60    # لازم السهم فيه صفقات في 60 دقيقة اليوم على الأقل
+          DEM_MIN_RUN = 15.0
+          DEM_MIN_BARS = 45    # لازم السهم فيه صفقات في 60 دقيقة اليوم على الأقل
           DEM_MAX = 2          # تنبيهين بالكثير لكل سهم باليوم (الثاني بعد ارتداد واضح)   # طار 20%+ عن إغلاق أمس
           def check_demand(yf, state, sym, d1, now):
               nny = now.astimezone(NY)
@@ -2038,15 +2038,19 @@ jobs:
                   return 0                                   # سهم ميت (صفقات قليلة اليوم) — مو طيران حقيقي
               long_base_days(yf, sym, 1.0)
               dd = _cache.get(f"daily_{sym}_{nny.date()}")
-              if dd is None or dd.empty or hi <= float(dd["High"].iloc[-BRK_DAYS:].max()):
+              if (dd is None or dd.empty or hi <= float(dd["High"].iloc[-BRK_DAYS:].max())) and hi < pc * 1.4:
                   return 0                                   # لازم الطيران يكسر قمة آخر 5 أيام — مو تذبذب عادي
               before, after = tday[tday.index < hi_t], tday[tday.index > hi_t]
               if len(after) < 5 or (tday.index[-1] - hi_t) < pd.Timedelta(minutes=10):
                   return 0                                   # لازم يكون صار له تصحيح بعد القمة
               base = min(pc, float(before["Low"].min()) if len(before) else pc)
               rng = hi - base
-              z_hi, z_lo, stop = hi - 0.5 * rng, hi - 0.618 * rng, hi - 0.786 * rng
-              if float(after["Low"].min()) <= stop or not (z_lo * 0.99 <= p <= z_hi * 1.02):
+              z_hi, z_lo, stop = hi - 0.382 * rng, hi - 0.618 * rng, hi - 0.786 * rng
+              if float(after["Low"].min()) <= stop:
+                  return 0
+              low3 = float(tday["Low"].iloc[-3:].min())       # ذيل لمس المنطقة في آخر 3 دقايق، أو السعر قريب منها
+              touched = low3 <= z_hi * 1.01
+              if not (touched or p <= z_hi * 1.03) or not (z_lo * 0.97 <= p <= z_hi * 1.04):
                   return 0
               second = bool(rec)
               if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
@@ -2064,7 +2068,7 @@ jobs:
               title = f"🟢🟢 {sym} رجوع ثاني لمنطقة الطلب (قاع مزدوج) | {fp(p)}" if second else f"🟢 {sym} رجع لمنطقة الطلب | {fp(p)}"
               send(title, "\n".join([
                   f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح",
-                  f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)} (تصحيح 50%-61.8%)",
+                  f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)} (تصحيح 38%-62%)",
                   f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
                   f"🛑 الوقف: كسر {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
                   "💡 لا تدخل على طول — انتظر شمعة بذيل سفلي تقفل فوق المنطقة",
