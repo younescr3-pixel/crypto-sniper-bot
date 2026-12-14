@@ -11,4 +11,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -q yfinance pandas numpy
-      - run: python tests/dem_scan.py
+      - run: python tests/dem_dbg.py AKAN TWG VATE ILAG MSAI GNLN
