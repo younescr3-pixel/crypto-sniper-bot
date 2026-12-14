@@ -1964,6 +1964,7 @@ def check_gen(yf, state, sym, d1, now):
     return 1
 DEM_MODE = True      # 🟢 سهم طار اليوم ورجع لمنطقة الطلب (تصحيح 50%-61.8% من حركة اليوم)
 DEM_MIN_RUN = 20.0
+DEM_MIN_BARS = 60    # لازم السهم فيه صفقات في 60 دقيقة اليوم على الأقل
 DEM_MAX = 2          # تنبيهين بالكثير لكل سهم باليوم (الثاني بعد ارتداد واضح)   # طار 20%+ عن إغلاق أمس
 def check_demand(yf, state, sym, d1, now):
     nny = now.astimezone(NY)
@@ -1991,6 +1992,12 @@ def check_demand(yf, state, sym, d1, now):
     hi_t = tday["High"].idxmax(); hi = float(tday["High"].max())
     if hi < pc * (1 + DEM_MIN_RUN / 100):
         return 0
+    if len(tday) < DEM_MIN_BARS:
+        return 0                                   # سهم ميت (صفقات قليلة اليوم) — مو طيران حقيقي
+    long_base_days(yf, sym, 1.0)
+    dd = _cache.get(f"daily_{sym}_{nny.date()}")
+    if dd is None or dd.empty or hi <= float(dd["High"].iloc[-BRK_DAYS:].max()):
+        return 0                                   # لازم الطيران يكسر قمة آخر 5 أيام — مو تذبذب عادي
     before, after = tday[tday.index < hi_t], tday[tday.index > hi_t]
     if len(after) < 5 or (tday.index[-1] - hi_t) < pd.Timedelta(minutes=10):
         return 0                                   # لازم يكون صار له تصحيح بعد القمة
