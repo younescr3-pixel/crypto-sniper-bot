@@ -1,0 +1,37 @@
+name: اختبار شمعة 4 ساعات + دخول 3 دقايق
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "كم يوم"
+        default: "730"
+      sig_up:
+        description: "صعود الشمعة عن افتتاحها %"
+        default: "8"
+      vol_x:
+        description: "الحجم × المعتاد"
+        default: "3"
+
+jobs:
+  h4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q yfinance pandas numpy
+      - run: python tests/h4_backtest.py
+        env:
+          ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+          DAYS: ${{ github.event.inputs.days }}
+          SIG_UP: ${{ github.event.inputs.sig_up }}
+          VOL_X: ${{ github.event.inputs.vol_x }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h4
+          path: h4_trades.csv
