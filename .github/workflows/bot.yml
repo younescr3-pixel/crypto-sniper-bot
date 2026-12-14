@@ -1901,7 +1901,8 @@ jobs:
               n = 0
               if "run" not in al:
                   ok, res = breakout(yf, sym, tday, p) if chg >= CA_RUN_UP and act >= CA_ACT_MIN else (False, 0)
-                  if ok:
+                  lok, dol, rv = high_liquidity(yf, sym, tday, now) if ok else (False, 0, 0)
+                  if ok and lok:
                       with _lock:
                           al.update(run=time.time(), entry=p, peak=p)
                           state["watch"][sym] = time.time()
@@ -1911,6 +1912,7 @@ jobs:
                       send(f"🚀 مرشح يطير — {sym} {chg:+.0f}% | {fp(p)}", "\n".join([
                           f"📈 {chg:+.1f}% عن إغلاق أمس {fp(pc)} — وفيه صفقات متواصلة ({act} من آخر 5 دقايق)",
                           f"🧱 اخترق المقاومة {fp(res)} — لو رجع تحتها الاختراق فشل",
+                          liq_line(dol, rv),
                           f"🔢 فلوت {info['float'] / 1e6:.1f}M | 📉 {info['from_high']:.0f}% عن القمة"
                           + (" | 🔁 طار قبل" if info["prior"] else "") + f" | {'⭐' * min(info['score'], 6)}",
                           f"🛑 وقف مقترح: {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
@@ -1954,6 +1956,23 @@ jobs:
               first = len(before) == 0
               crossed = len(win) > 1 and float(win["Close"].iloc[:-1].min()) <= res
               return (first or crossed), res
+          LIQ_MIN_DOL = 1_000_000   # 💵 سيولة اليوم (الجلسة الرسمية) مليون دولار أو أكثر
+          LIQ_MIN_RVOL = 2.0        # وحجم اليوم ضعف المعتاد أو أكثر
+          def high_liquidity(yf, sym, tday, now):
+              """💵 سيولة عالية اليوم: يرجع (صح/غلط، الدولارات، × المعتاد). في البريماركت ياهو ما يعطي حجم ← نعديه"""
+              nny = now.astimezone(NY)
+              if nny.hour * 60 + nny.minute < 9 * 60 + 30:
+                  return True, 0.0, 0.0
+              et = tday.index.tz_convert(NY)
+              reg = tday[(et.hour * 60 + et.minute) >= 9 * 60 + 30]
+              vol = float(reg["Volume"].fillna(0).sum()); dol = float((reg["Volume"].fillna(0) * reg["Close"]).sum())
+              long_base_days(yf, sym, 1.0)
+              dd = _cache.get(f"daily_{sym}_{nny.date()}")
+              avg = float(dd["Volume"].iloc[-20:].mean()) if dd is not None and not dd.empty else 0.0
+              rv = vol / avg if avg > 0 else 0.0
+              return (dol >= LIQ_MIN_DOL and rv >= LIQ_MIN_RVOL), dol, rv
+          def liq_line(dol, rv):
+              return f"💵 سيولة اليوم {dol / 1e6:.1f}M$ | الحجم {rv:.1f}× المعتاد" if dol else "💵 بريماركت (الحجم يتأكد بعد الافتتاح)"
           def check_gen(yf, state, sym, d1, now):
               """⚡ تنبيه عام: أي سهم يطلع +10% (بري ماركت أو الجلسة) — مرة وحدة باليوم"""
               nny = now.astimezone(NY)
@@ -1979,6 +1998,9 @@ jobs:
               ok, res = breakout(yf, sym, tday, p)          # 🧱 بس لما يخترق المقاومة
               if not ok:
                   return 0
+              lok, dol, rv = high_liquidity(yf, sym, tday, now)
+              if not lok:
+                  return 0
               cs = state["hunter"].setdefault("cand", {})
               if cs.get("day") != str(today):
                   return 0                                   # ننتظر قائمة اليوم تنبني (عشان ما تنمسح التنبيهات)
@@ -1997,6 +2019,7 @@ jobs:
               send(f"⚡ سهم يطلع — {sym} {chg:+.0f}% | {fp(p)}", "\n".join([
                   f"📈 {chg:+.1f}% عن إغلاق أمس {fp(pc)} — وفيه صفقات متواصلة ({act} من آخر 5 دقايق)",
                   f"🧱 اخترق المقاومة {fp(res)} — لو رجع تحتها الاختراق فشل",
+                  liq_line(dol, rv),
                   (f"🔢 فلوت {fl / 1e6:.1f}M" if fl else "🔢 الفلوت غير معروف") + " | ⚠️ مو من قائمة المرشحين",
                   f"🛑 وقف مقترح: {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
                   f"🎯 يجيك تنبيه لو وصل +100% ({fp(pc * 2)})",
@@ -2052,6 +2075,9 @@ jobs:
               touched = low3 <= z_hi * 1.01
               if not (touched or p <= z_hi * 1.03) or not (z_lo * 0.97 <= p <= z_hi * 1.04):
                   return 0
+              lok, dol, rv = high_liquidity(yf, sym, tday, now)
+              if not lok:
+                  return 0
               second = bool(rec)
               if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
                   since = tday[tday.index >= pd.Timestamp(rec["t"], unit="s", tz="UTC")]
@@ -2069,6 +2095,7 @@ jobs:
               send(title, "\n".join([
                   f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح",
                   f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)} (تصحيح 38%-62%)",
+                  liq_line(dol, rv),
                   f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
                   f"🛑 الوقف: كسر {fp(stop)} ({(stop / p - 1) * 100:.0f}%)",
                   "💡 لا تدخل على طول — انتظر شمعة بذيل سفلي تقفل فوق المنطقة",
