@@ -514,6 +514,37 @@ jobs:
                   _cache.update(news_t=time.time(), news_uni=sorted(set(syms)))
                   log(f"news list: {len(_cache['news_uni'])} stocks")
               return _cache.get("news_uni", [])
+          NEWS_POS = [("fda approv", "موافقة FDA"), ("fda clear", "موافقة FDA"), ("approval", "موافقة"), ("breakthrough therapy", "تصنيف FDA"),
+                      ("fast track", "تصنيف FDA"), ("orphan drug", "تصنيف FDA"), ("primary endpoint", "نتايج تجربة"),
+                      ("positive topline", "نتايج تجربة"), ("positive results", "نتايج إيجابية"), ("positive data", "نتايج إيجابية"),
+                      ("statistically significant", "نتايج تجربة"), ("to be acquired", "استحواذ"), ("acquisition", "استحواذ"),
+                      ("acquire", "استحواذ"), ("merger", "اندماج"), ("buyout", "استحواذ"), ("tender offer", "عرض شراء"),
+                      ("definitive agreement", "اتفاقية نهائية"), ("partnership", "شراكة"), ("collaboration", "تعاون"),
+                      ("license agreement", "ترخيص"), ("licensing", "ترخيص"), ("contract", "عقد"), ("awarded", "عقد"),
+                      ("purchase order", "طلبية"), ("record revenue", "إيرادات قياسية"), ("uplist", "انتقال لسوق أكبر"),
+                      ("buyback", "إعادة شراء أسهم"), ("repurchase", "إعادة شراء أسهم"), ("patent", "براءة اختراع"),
+                      ("treasury", "خزينة كريبتو"), ("bitcoin", "بيتكوين"), ("strategic alternatives", "بدائل استراتيجية"),
+                      ("beats", "نتايج فوق التوقعات"), ("raises guidance", "رفع التوقعات")]
+          NEWS_NEG = [("offering", "طرح أسهم (تخفيف)"), ("private placement", "طرح خاص (تخفيف)"), ("registered direct", "طرح أسهم (تخفيف)"),
+                      ("at-the-market", "طرح أسهم (تخفيف)"), ("warrant", "ضمانات (تخفيف)"), ("reverse stock split", "تقسيم عكسي"),
+                      ("reverse split", "تقسيم عكسي"), ("delist", "شطب"), ("bankruptcy", "إفلاس"), ("chapter 11", "إفلاس"),
+                      ("going concern", "خطر استمرار"), ("complete response letter", "رفض FDA"), ("did not meet", "فشل تجربة"),
+                      ("failed", "فشل"), ("halt", "إيقاف تداول"), ("investigation", "تحقيق"), ("recall", "سحب منتج")]
+          NEWS_SKIP = ["to present", "conference", "webinar", "fireside", "annual meeting", "appoint", "joins", "names ",
+                       "investor day", "to report", "to host", "schedule", "dividend", "stocks to watch", "movers", "top gainers",
+                       "why ", "shares are trading", "midday", "premarket", "pre-market", "here's", "what's going on"]
+          def news_impact(title, n_syms):
+              """📰 بس الأخبار اللي ممكن تحرّك السهم — يرجع (إيجابي/سلبي، النوع) أو None"""
+              t = title.lower()
+              if n_syms > 3 or any(k in t for k in NEWS_SKIP):
+                  return None                                # خبر عام لأسهم كثيرة، أو روتيني
+              for k, lb in NEWS_NEG:
+                  if k in t:
+                      return ("🔴", lb)
+              for k, lb in NEWS_POS:
+                  if k in t:
+                      return ("🟢", lb)
+              return None
           def news_loop(yf, state, stop_at):
               while time.time() < stop_at:
                   t0 = time.time()
@@ -529,7 +560,7 @@ jobs:
                           for ss, title, ts in items:
                               for sym in ss:
                                   if sym in uni:
-                                      found.append((sym, title, ts))
+                                      found.append((sym, title, ts, len(ss)))
                   if ALPACA_KEY and not uni:
                       for i in range(0, len(syms), 50):
                           items = alpaca_news(syms[i:i + 50], NEWS_MAX_AGE_MIN)
@@ -539,16 +570,16 @@ jobs:
                           for ss, title, ts in items:
                               for sym in ss:
                                   if sym in syms[i:i + 50]:
-                                      found.append((sym, title, ts))
+                                      found.append((sym, title, ts, len(ss)))
                   if not ALPACA_KEY or found is None:          # احتياط: أخبار ياهو
                       found = []
                       for sym in syms[:80]:
                           for title, ts in news_items(yf, sym):
                               if (time.time() - ts) / 60 > NEWS_MAX_AGE_MIN:
                                   break
-                              found.append((sym, title, ts))
+                              found.append((sym, title, ts, 1))
                   sent = 0
-                  for sym, title, ts in found:
+                  for sym, title, ts, nss in found:
                       age = (time.time() - ts) / 60
                       if age > NEWS_MAX_AGE_MIN or not title:
                           continue
@@ -557,14 +588,18 @@ jobs:
                           if key in state["news_seen"]:
                               continue
                           state["news_seen"][key] = time.time()
+                      imp = news_impact(title, nss)
+                      if not imp:
+                          continue                               # خبر ما يحرّك السهم — ما نرسله
                       find_exchange(yf, sym)
                       lines = [
+                          f"{imp[0]} {imp[1]}",
                           f"📰 {to_arabic(title)}",
                           "",
                           f"🕒 نزل قبل {age:.0f} دقيقة" + (" — 👀 السهم في قائمة المراقبة" if sym in watch else ""),
                           f"⏰ {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
                       ]
-                      send(f"📰 خبر جديد — {sym}", "\n".join(lines), click=chart(sym), priority=4, tags=["newspaper"])
+                      send(f"📰 {imp[0]} خبر مؤثر — {sym} ({imp[1]})", "\n".join(lines), click=chart(sym), priority=4, tags=["newspaper"])
                       sent += 1
                   with _lock:
                       for k, t in list(state["news_seen"].items()):
