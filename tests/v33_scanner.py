@@ -79,7 +79,7 @@ AH_FROM_CLOSE = 5.0       # والسعر فوق إغلاق الجلسة الرس
 AH_CALM_BEFORE = 5.0      # أول شمعة بس: قبلها ما تحرك السهم أكثر من 5% عن الإغلاق في الأفتر
 AH_MIN_PRICE = 0.50
 # ===== 💧 صائد السيولة من القيعان والدعوم (فريم 3 دقايق) =====
-LIQ_MODE = True
+LIQ_MODE = False   # 💧 صائد السيولة — ملغي (طلب المستخدم)
 LQ_NEAR_SUP = 3.0         # السعر قريب من الدعم (قاع اليوم أو قاع آخر 5 أيام) داخل 3%
 LQ_VOL_X = 5.0            # شمعة الدخول: حجمها ≥ 5× المعتاد
 LQ_MIN_AVG_VOL = 100_000  # صائد السيولة: بس الأسهم اللي متوسطها 100 ألف سهم+
@@ -95,6 +95,7 @@ LQ_BE_UP = 3.0            # لو صار رابح 3% ← الوقف يرتفع ع
 LQ_COOLDOWN_MIN = 120
 # ===== 🎯 بوت المرشحين (مبني على تحليل 1,157 سهم طار +100% في سنتين) =====
 CAND_MODE = True
+CA_RUN_ALERT = False   # 🚀 مرشح يطير — ملغي (طلب المستخدم). قائمة 🌙 والطلب 🔻🟢✅ باقية
 CA_FROM_HIGH = -80.0      # منهار: نازل 80% أو أكثر عن أعلى سعر في سنة
 CA_PRIOR_RUN = 1.5        # طار قبل: يوم وصل 1.5× إغلاق اللي قبله خلال 6 شهور
 CA_RVOL_PREV = 2.0        # حجم أمس ≥ ضعف المعتاد
@@ -1857,7 +1858,7 @@ def cand_loop(yf, state, stop_at):
             log(f"cand build error: {e}")
         time.sleep(600)
 CA_EXIT_ALERT = False   # 🔴 تنبيه "جني ربح — نزل 15% من القمة" موقّف (طلب المستخدم)
-GEN_MODE = True   # ⚡ أي سهم (0.70$-5$) يطلع +10% عن إغلاق أمس بنشاط — حتى لو مو من المرشحين
+GEN_MODE = False  # ملغي (طلب المستخدم) — ⚡ أي سهم (0.70$-5$) يطلع +10% عن إغلاق أمس بنشاط — حتى لو مو من المرشحين
 GEN_UP = 10.0
 GEN_ACT_MIN = 3
 def check_cand(yf, state, sym, d1, now):
@@ -1879,7 +1880,7 @@ def check_cand(yf, state, sym, d1, now):
     act = int((d1.index > d1.index[-1] - pd.Timedelta(minutes=5)).sum())
     n = 0
     if "run" not in al:
-        ok, res = breakout(yf, sym, tday, p) if chg >= CA_RUN_UP and act >= CA_ACT_MIN else (False, 0)
+        ok, res = breakout(yf, sym, tday, p) if CA_RUN_ALERT and chg >= CA_RUN_UP and act >= CA_ACT_MIN else (False, 0)
         lok, dol, rv = high_liquidity(yf, sym, tday, now) if ok else (False, 0, 0)
         if ok and lok and clean_candles(tday):
             with _lock:
@@ -2198,7 +2199,7 @@ def check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, 
         liq_line(dol, rv),
     ] + tail), click=chart(sym), priority=5, tags=["white_check_mark"])
     return 1
-SUP_MODE = True        # 🧲 السهم وصل أقل نقطة (قاع جديد) أو أقل قاع سابق (6 شهور) — بدون شروط
+SUP_MODE = False       # ملغي (طلب المستخدم) — 🧲 السهم وصل أقل نقطة (قاع جديد) أو أقل قاع سابق (6 شهور) — بدون شروط
 SUP_DAY_CAP = 60       # حماية ntfy: 60 تنبيه 🧲 باليوم بالكثير
 STOP_QUIET = 15        # ✋ ما سوّى قاع جديد من 15 دقيقة
 STOP_BOUNCE = 2.0      # وطلع 2%+ من أقل نقطة
@@ -2350,7 +2351,7 @@ def check_support(yf, state, sym, d1, now):
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
     ]), click=chart(sym), priority=4, tags=["magnet"])
     return 1
-END_MODE = True        # 🔚 نهاية النزول: أول قاع بعد نزول قوي (قبل ما يروح عرضي)
+END_MODE = False       # ملغي (طلب المستخدم) — 🔚 نهاية النزول: أول قاع بعد نزول قوي (قبل ما يروح عرضي)
 END_DROP = 8.0         # نزل 8%+ من قمة اليوم
 END_MIN_MIN = 30       # النزول أخذ 30 دقيقة+ (موجة نزول، مو شمعة وحدة)
 END_DAY_CAP = 40
