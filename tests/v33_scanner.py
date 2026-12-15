@@ -1,4 +1,4 @@
-import json, os, sys, time
+import json, os, re, sys, time
 import urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -226,6 +226,7 @@ def send(title, message, click=None, priority=4, tags=None, actions=None):
         payload["click"] = click
     if actions:                                    # أزرار ntfy (3 بالكثير) — كل زر يفتح شارت سهم
         payload["actions"] = [{"action": "view", "label": lb, "url": u, "clear": False} for lb, u in actions[:3]]
+    log_alert(title, message)
     req = urllib.request.Request("https://ntfy.sh", data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     try:
@@ -233,6 +234,26 @@ def send(title, message, click=None, priority=4, tags=None, actions=None):
             log(f"ntfy {r.status}: {title}")
     except Exception as e:
         log(f"ntfy error: {e}")
+LOG_KINDS = "🔻🟢✅🧲✋💧🔚⚡🚀"
+def log_alert(title, message):
+    """📋 نسجّل كل تنبيه دخول عشان الملخص اليومي"""
+    try:
+        st = _cache.get("state_ref")
+        t = title.strip()
+        if not st or not t or t[0] not in LOG_KINDS or t.startswith("🧪") or "ملخص" in t:
+            return
+        if t.startswith("💧") and "خروج" in t:
+            return
+        m = re.search(r"\b([A-Z]{1,5})\b", t)
+        if not m:
+            return
+        day = str(datetime.now(NY).date())
+        lg = st["hunter"].setdefault("alog", {})
+        for k in [k for k in lg if k != day]:
+            del lg[k]
+        lg.setdefault(day, []).append({"t": time.time(), "sym": m.group(1), "kind": t[0], "title": t, "msg": message})
+    except Exception as e:
+        log(f"log_alert: {e}")
 def fp(p):
     return f"{p:,.2f}" if p >= 1 else f"{p:.4f}"
 EXCH = {"NMS": "NASDAQ", "NGM": "NASDAQ", "NCM": "NASDAQ", "NAS": "NASDAQ", "NYQ": "NYSE",
@@ -2687,6 +2708,83 @@ def send_top3(yf, rows, n_pm):
               f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض"]
     send("🏆 أفضل 3 أسهم مرشحة للانفجار اليوم", "\n".join(lines), click=acts[0][1], priority=5,
          tags=["trophy"], actions=acts)
+SUM_AT = [((16, 10), 0, 16 * 60, "📋 ملخص تنبيهات اليوم (بري + جلسة)"),
+          ((20, 10), 16 * 60, 20 * 60, "📋 ملخص تنبيهات الأفتر")]
+KIND_NAME = {"🔻": "نازل للطلب", "🟢": "يقرّب للطلب", "✅": "ذيل ارتداد", "🧲": "وصل القاع", "✋": "بدأ يوقف",
+             "💧": "دخول سيولة", "🔚": "نهاية النزول", "⚡": "سهم يطلع", "🚀": "مرشح يطير"}
+def _nums(pat, txt):
+    return [float(v) for v in re.findall(pat, txt)]
+def eval_alert(a, d):
+    """يرجع (النتيجة، الربح%) — أمر محدد ينفّذ لو لمسه السعر، بعدين: هدف1 ولا الوقف أول"""
+    m, t = a["msg"], a["title"]
+    lv = _nums(r"[123]️⃣ ([\d.]+)", m) or _nums(r"\(Limit\):? ([\d.]+)", m)
+    limit = bool(lv)
+    if not lv:
+        lv = _nums(r"دخول: ([\d.]+)", m) or _nums(r"\| ([\d.]+)\s*$", t)
+    if not lv:
+        return "؟", None
+    st = _nums(r"(?:الوقف|وقف مقترح)[^\d\n]*([\d.]+)", m)
+    tg = _nums(r"الأهداف: ([\d.]+)", m) or _nums(r"هدف 1: ([\d.]+)", m)
+    stop = st[0] if st else lv[-1] * 0.9
+    t1 = tg[0] if tg else lv[0] * 1.10
+    after = d[d.index >= pd.Timestamp(a["t"], unit="s", tz="UTC")]
+    if not len(after):
+        return "؟", None
+    filled = [] if limit else [lv[0]]
+    for _, b in after.iterrows():
+        if limit:
+            for x in lv:
+                if x not in filled and float(b["Low"]) <= x:
+                    filled.append(x)
+        if filled:
+            e = sum(filled) / len(filled)
+            if float(b["Low"]) <= stop:
+                return "🛑 وقف", (stop / e - 1) * 100
+            if float(b["High"]) >= t1:
+                return "🎯 هدف1", (t1 / e - 1) * 100
+    if not filled:
+        return "⏸️ ما نفّذ", None
+    e = sum(filled) / len(filled)
+    return "⏳ مفتوحة", (float(after["Close"].iloc[-1]) / e - 1) * 100
+def daily_summary(yf, state, today, m_from, m_to, label):
+    al = [a for a in state["hunter"].get("alog", {}).get(str(today), [])
+          if m_from <= (lambda x: x.hour * 60 + x.minute)(datetime.fromtimestamp(a["t"], NY)) < m_to]
+    if not al:
+        send(label, "ما جاك أي تنبيه دخول في هالفترة", priority=2, tags=["clipboard"])
+        return
+    syms = sorted({a["sym"] for a in al})
+    try:
+        data = yf.download(syms, period="1d", interval="1m", prepost=True, group_by="ticker", progress=False,
+                           threads=True, auto_adjust=False)
+    except Exception as e:
+        log(f"summary dl: {e}"); return
+    rows, by = [], {}
+    for a in al:
+        try:
+            d = get_frame(data, a["sym"], len(syms)).dropna(subset=["Close"])
+            res, pnl = eval_alert(a, d)
+        except Exception:
+            res, pnl = "؟", None
+        rows.append((a, res, pnl))
+        g = by.setdefault(a["kind"], {"n": 0, "f": 0, "w": 0, "l": 0, "pnl": []})
+        g["n"] += 1
+        if pnl is not None:
+            g["f"] += 1; g["pnl"].append(pnl)
+            g["w"] += res.startswith("🎯"); g["l"] += res.startswith("🛑")
+    head = ["النتيجة: لو دخلت مع كل تنبيه — هدف1 ولا الوقف أول", ""]
+    for k, g in sorted(by.items(), key=lambda x: -x[1]["n"]):
+        avg = sum(g["pnl"]) / len(g["pnl"]) if g["pnl"] else 0
+        head.append(f"{k} {KIND_NAME.get(k, '')}: {g['n']} تنبيه | نفّذ {g['f']} | 🎯 {g['w']} | 🛑 {g['l']} | متوسط {avg:+.1f}%")
+    allp = [p for _, _, p in rows if p is not None]
+    if allp:
+        head += ["", f"📊 الكل: {len(allp)} صفقة | ربح {sum(1 for p in allp if p > 0)} | متوسط {sum(allp) / len(allp):+.1f}%"]
+    send(label, "\n".join(head), priority=3, tags=["clipboard"])
+    lines = []
+    for a, res, pnl in rows:
+        tm = datetime.fromtimestamp(a["t"], RIYADH).strftime("%H:%M")
+        lines.append(f"{tm} {a['kind']} {a['sym']} → {res}" + (f" ({pnl:+.1f}%)" if pnl is not None else ""))
+    for k in range(0, len(lines), 30):
+        send(f"{label} — التفاصيل {k // 30 + 1}", "\n".join(lines[k:k + 30]), priority=2, tags=["clipboard"])
 def ext_lists_loop(yf, state, stop_at, save):
     """يرسل قائمة الأفتر 8:20 مساءً نيويورك، وقائمة الليل 4:20 فجراً — حتى والسوق مقفل"""
     if not ALPACA_KEY:
@@ -2700,6 +2798,13 @@ def ext_lists_loop(yf, state, stop_at, save):
             def uni():
                 u = list(_cache.get("broad") or [])
                 return u or broad_list(yf)
+            # 📋 الملخص اليومي
+            for at, mf, mt, lb in SUM_AT:
+                key = f"sum_{at[0]}"
+                if now.weekday() < 5 and at <= (now.hour, now.minute) < (at[0] + 2, 0) and ex.get(key) != str(today):
+                    daily_summary(yf, state, today, mf, mt, lb)
+                    ex[key] = str(today)
+                    save()
             # 🏆 أفضل 3 قبل الافتتاح
             if now.weekday() < 5 and TOP3_AT <= (now.hour, now.minute) < (9, 45) and ex.get("top3") != str(today):
                 syms = uni()
@@ -3043,6 +3148,7 @@ def main():
             state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour", "pine", "hunter") if k in raw})
     except Exception:
         pass
+    _cache["state_ref"] = state
     def save():
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(dict(state, version=9), f)
