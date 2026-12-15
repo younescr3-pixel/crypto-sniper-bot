@@ -1,6 +1,10 @@
 name: نماذج تنبيهات تجريبية
 on:
   workflow_dispatch:
+    inputs:
+      script:
+        description: "السكربت"
+        default: "sample_alerts.py"
 jobs:
   sample:
     runs-on: ubuntu-latest
@@ -11,4 +15,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -q yfinance pandas numpy
-      - run: python tests/sample_alerts.py
+      - run: python tests/${{ github.event.inputs.script || 'sample_alerts.py' }}
