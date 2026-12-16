@@ -1984,12 +1984,11 @@ def high_liquidity(yf, sym, tday, now):
     long_base_days(yf, sym, 1.0)
     dd = _cache.get(f"daily_{sym}_{nny.date()}")
     avg = float(dd["Volume"].iloc[-20:].mean()) if dd is not None and not dd.empty else 0.0
-    frac = min(max((nny.hour * 60 + nny.minute - 570) / 390, 0.15), 1.0)   # الحجم المتوقع لين هالوقت من اليوم
-    rv = vol / (avg * frac) if avg > 0 else 0.0
+    rv = vol / avg if avg > 0 else 0.0
     return (dol >= LIQ_MIN_DOL and rv >= LIQ_MIN_RVOL), dol, rv
-CLEAN_MIN_PRESENT = 0.6   # 🕯️ شموع واضحة: صفقات في 80% من الدقايق
-CLEAN_MAX_DASH = 0.4      # والشموع "المنقطة" (بدون مدى) أقل من 30%
-STRONG_BODY = 2.0         # وفيه شمعة 3 دقايق خضراء جسمها 3%+
+CLEAN_MIN_PRESENT = 0.8   # 🕯️ شموع واضحة: صفقات في 80% من الدقايق
+CLEAN_MAX_DASH = 0.3      # والشموع "المنقطة" (بدون مدى) أقل من 30%
+STRONG_BODY = 3.0         # وفيه شمعة 3 دقايق خضراء جسمها 3%+
 def clean_candles(seg, minutes=30):
     """شموع حقيقية مو منقطة: نشاط مستمر + مدى واضح + شمعة صعود قوية"""
     if not len(seg):
@@ -2107,7 +2106,7 @@ def check_demand(yf, state, sym, d1, now):
     if not lok or not clean_candles(tday[tday.index <= hi_t]):
         return 0                                   # الطلعة لازم شموع واضحة قوية (مو منقطة)
     w = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
-    if len(w) < 7 or float(((w["High"] - w["Low"]) / w["Close"] < 0.002).mean()) > CLEAN_MAX_DASH:
+    if len(w) < 10 or float(((w["High"] - w["Low"]) / w["Close"] < 0.002).mean()) > CLEAN_MAX_DASH:
         return 0                                   # والحين فيه تداول حقيقي (مو شموع ميتة)
     t1, t2, t3 = hi - 0.236 * rng, hi, hi + 0.272 * rng
     tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
@@ -2119,14 +2118,9 @@ def check_demand(yf, state, sym, d1, now):
     if not (z_lo * 0.97 <= p <= z_hi * 1.06):
         return n
     second = bool(rec)
-    if second:                                     # الرجوع الثاني: لمس المنطقة بعد التنبيه الأول ← ارتد 5%+ ← رجع لها
+    if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
         since = tday[tday.index >= pd.Timestamp(rec["t"], unit="s", tz="UTC")]
-        touch = since[since["Low"] <= z_hi * 1.01]
-        if not len(touch):
-            return n
-        after_t = since[since.index > touch.index[0]]
-        if not len(after_t) or float(after_t["High"].max()) < z_hi * 1.05 or p > z_hi * 1.03 \
-                or time.time() - rec["t"] < 15 * 60:
+        if not len(since) or float(since["High"].max()) < z_hi * 1.05:
             return n
     with _lock:
         dm[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time()}
