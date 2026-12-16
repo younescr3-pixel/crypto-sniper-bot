@@ -235,7 +235,7 @@ def send(title, message, click=None, priority=4, tags=None, actions=None):
             log(f"ntfy {r.status}: {title}")
     except Exception as e:
         log(f"ntfy error: {e}")
-LOG_KINDS = "🔻🟢📍✅🧲✋💧🔚⚡🚀"
+LOG_KINDS = "🔻🟢✅🧲✋💧🔚⚡🚀"
 def log_alert(title, message):
     """📋 نسجّل كل تنبيه دخول عشان الملخص اليومي"""
     try:
@@ -2073,7 +2073,7 @@ def check_demand(yf, state, sym, d1, now):
         rec = dm[sym] = {"day": rec, "n": 1, "t": time.time()}
     if rec and rec.get("day") != str(nny.date()):
         rec = None
-    zone_done = False
+    zone_done = bool(rec and rec["n"] >= DEM_MAX)
     d1 = d1.dropna(subset=["Close"])
     if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
         return 0
@@ -2110,45 +2110,41 @@ def check_demand(yf, state, sym, d1, now):
         return 0                                   # والحين فيه تداول حقيقي (مو شموع ميتة)
     t1, t2, t3 = hi - 0.236 * rng, hi, hi + 0.272 * rng
     tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
-    # 🟢 يقرّب من المنطقة | 📍 وصل المنطقة — كل واحد مرة باليوم (بدون 🔻 ولا ✅ ولا 🟢🟢)
-    done = (rec or {}).get("k")
-    if done is None:
-        done = ["near"] if rec else []             # صيغة قديمة: جاه تنبيه "يقرّب" قبل
-    low3 = float(tday["Low"].iloc[-3:].min())
-    if "in" not in done and low3 <= z_hi * 1.005 and p >= z_lo * 0.97:
-        kind = "in"
-    elif not done and z_hi < p <= z_hi * 1.06:
-        kind = "near"
-    else:
-        return 0
+    n = check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
+    n += check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t)
+    if zone_done:
+        return n
+    # 🟢 ننبه وهو يقرّب من المنطقة (قبل يوصلها الذيل) عشان تلحق تحط أمر شراء محدد
+    if not (z_lo * 0.97 <= p <= z_hi * 1.06):
+        return n
+    second = bool(rec)
+    if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
+        since = tday[tday.index >= pd.Timestamp(rec["t"], unit="s", tz="UTC")]
+        if not len(since) or float(since["High"].max()) < z_hi * 1.05:
+            return n
     with _lock:
-        dm[sym] = {"day": str(nny.date()), "k": done + [kind], "t": time.time()}
+        dm[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time()}
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
-    mid = hi - 0.5 * rng
-    lim = min(mid, p) * 1.005 if kind == "near" else min(p, mid * 1.005)
+    lim = min(hi - 0.5 * rng, p) * 1.005           # 🛒 طرف الذيل المتوقع: تصحيح 50% (+0.5% عشان ينفّذ)
     sl = (hi - 0.618 * rng) * 0.98                  # الوقف تحت المنطقة
     pct = lambda x: f"{(x / lim - 1) * 100:+.0f}%"
-    if kind == "near":
-        title = f"🟢 {sym} يقرّب من منطقة الطلب | {fp(p)}"
-        head = f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح — فوق المنطقة بـ {(p / z_hi - 1) * 100:.0f}%"
-        tip = "💡 حط أمرك الحين قبل يوصل — ويجيك 📍 لما يوصل المنطقة"
-    else:
-        title = f"📍 {sym} وصل منطقة الطلب — الحين | {fp(p)}"
-        head = f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) — ونزل لين {fp(low3)} داخل المنطقة"
-        tip = "💡 الذيل يتكوّن الحين — أمر محدد عند السعر أو أقل بشوي، ولا تشتري بأمر سوق"
+    where = "داخل المنطقة الحين" if p <= z_hi else f"فوق المنطقة بـ {(p / z_hi - 1) * 100:.0f}%"
+    title = (f"🟢🟢 {sym} رجوع ثاني لمنطقة الطلب (قاع مزدوج) | {fp(p)}" if second
+             else f"🟢 {sym} يقرّب من منطقة الطلب | {fp(p)}")
     send(title, "\n".join([
-        head,
+        f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح — {where}",
         f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)}",
-        f"🛒 أمر شراء محدد (Limit): {fp(lim)} ← طرف الذيل المتوقع",
+        f"🛒 حط أمر شراء محدد (Limit): {fp(lim)} ← طرف الذيل المتوقع",
         f"🛑 الوقف: {fp(sl)} ({(sl / lim - 1) * 100:.0f}%) — حطه أول ما ينفّذ الشراء",
         f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
         liq_line(dol, rv),
-        tip,
+        "💡 لا تشتري بأمر سوق | ولو ما وصل للأمر وارتد، يجيك ✅ لما تقفل شمعة بذيل",
+        *(["🔁 ارتد من المنطقة قبل ورجع لها — المشترين يدافعون عنها"] if second else []),
         "", news_line(news),
-    ] + tail), click=chart(sym), priority=5 if kind == "in" else 4, tags=["round_pushpin" if kind == "in" else "green_circle"])
-    return 1
+    ] + tail), click=chart(sym), priority=4, tags=["green_circle"])
+    return n + 1
 RED3_N = 3            # 🔻 3 شموع 3د حمراء متتالية بعد الطلعة، رايحة لمنطقة الطلب
 RED3_MAX = 2
 RED_FAST_DROP = 4.0   # أو شمعة/شمعتين حمراء نزلت 4%+
@@ -2750,7 +2746,7 @@ def send_top3(yf, rows, n_pm):
          tags=["trophy"], actions=acts)
 SUM_AT = [((16, 10), 0, 16 * 60, "📋 ملخص تنبيهات اليوم (بري + جلسة)"),
           ((20, 10), 16 * 60, 20 * 60, "📋 ملخص تنبيهات الأفتر")]
-KIND_NAME = {"🔻": "نازل للطلب", "🟢": "يقرّب للطلب", "📍": "وصل الطلب", "✅": "ذيل ارتداد", "🧲": "وصل القاع", "✋": "بدأ يوقف",
+KIND_NAME = {"🔻": "نازل للطلب", "🟢": "يقرّب للطلب", "✅": "ذيل ارتداد", "🧲": "وصل القاع", "✋": "بدأ يوقف",
              "💧": "دخول سيولة", "🔚": "نهاية النزول", "⚡": "سهم يطلع", "🚀": "مرشح يطير"}
 def _nums(pat, txt):
     return [float(v) for v in re.findall(pat, txt)]
