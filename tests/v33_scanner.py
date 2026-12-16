@@ -2119,9 +2119,14 @@ def check_demand(yf, state, sym, d1, now):
     if not (z_lo * 0.97 <= p <= z_hi * 1.06):
         return n
     second = bool(rec)
-    if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
+    if second:                                     # الرجوع الثاني: لمس المنطقة بعد التنبيه الأول ← ارتد 5%+ ← رجع لها
         since = tday[tday.index >= pd.Timestamp(rec["t"], unit="s", tz="UTC")]
-        if not len(since) or float(since["High"].max()) < z_hi * 1.05:
+        touch = since[since["Low"] <= z_hi * 1.01]
+        if not len(touch):
+            return n
+        after_t = since[since.index > touch.index[0]]
+        if not len(after_t) or float(after_t["High"].max()) < z_hi * 1.05 or p > z_hi * 1.03 \
+                or time.time() - rec["t"] < 15 * 60:
             return n
     with _lock:
         dm[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time()}
