@@ -277,7 +277,7 @@ jobs:
                       log(f"ntfy {r.status}: {title}")
               except Exception as e:
                   log(f"ntfy error: {e}")
-          LOG_KINDS = "🔻🟢✅🧲✋💧🔚⚡🚀"
+          LOG_KINDS = "🔻🟢✅🧱🧲✋💧🔚⚡🚀"
           def log_alert(title, message):
               """📋 نسجّل كل تنبيه دخول عشان الملخص اليومي"""
               try:
@@ -2498,6 +2498,79 @@ jobs:
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
               ]), click=chart(sym), priority=4, tags=["end"])
               return 1
+          SW_MODE = True         # 🧱 نازل لدعم قوي (ارتد منه مرتين+) — حط أوامرك قبل الذيل
+          SW_MIN_TOUCH = 2
+          SW_DAY_CAP = 15
+          def check_supwick(yf, state, sym, d1, now):
+              nny = now.astimezone(NY)
+              m = nny.hour * 60 + nny.minute
+              if nny.weekday() >= 5 or not (4 * 60 <= m < 20 * 60):
+                  return 0
+              sw = state["hunter"].setdefault("supw", {})
+              if sw.get(sym) == str(nny.date()):
+                  return 0
+              if sw.get("_cnt", {}).get("day") == str(nny.date()) and sw["_cnt"]["n"] >= SW_DAY_CAP:
+                  return 0
+              d1 = d1.dropna(subset=["Close"])
+              if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=3):
+                  return 0
+              et = d1.index.tz_convert(NY)
+              tday = d1[et.date == nny.date()]
+              prev = d1[(et.date < nny.date()) & ((et.hour * 60 + et.minute) < 960)]
+              if len(tday) < 20 or not len(prev):
+                  return 0
+              p, pc = float(tday["Close"].iloc[-1]), float(prev["Close"].iloc[-1])
+              if not (MIN_PRICE <= pc <= MAX_PRICE) or p > float(prev["Low"].min()) * 1.12:
+                  return 0                                   # فحص سريع: بعيد عن القيعان القريبة
+              w15 = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
+              if len(w15) < 7 or p > float(w15["Close"].max()) * 0.985:
+                  return 0                                   # لازم نازل الحين وفيه تداول
+              long_base_days(yf, sym, 1.0)
+              dd = _cache.get(f"daily_{sym}_{nny.date()}")
+              if dd is None or len(dd) < 20:
+                  return 0
+              lows = dd["Low"].astype(float).iloc[-20:]
+              t_low = float(tday["Low"].min())
+              cands = [(float(lows.iloc[-5:].min()), "قاع آخر 5 أيام"), (float(lows.iloc[-1]), "قاع أمس")]
+              best = None
+              for lvl, nm in cands:
+                  if lvl <= 0 or not (lvl * 1.015 <= p <= lvl * 1.05) or t_low < lvl * 0.97:
+                      continue                               # لازم فوق الدعم بـ 1.5%-5% وما انكسر اليوم
+                  touches = int(((lows >= lvl * 0.98) & (lows <= lvl * 1.02)).sum())
+                  if touches >= SW_MIN_TOUCH and (best is None or touches > best[2]):
+                      best = (lvl, nm, touches)
+              if not best:
+                  return 0
+              lvl, nm, touches = best
+              lok, dol, rv = high_liquidity(yf, sym, tday, now)
+              if not lok:
+                  return 0
+              with _lock:
+                  sw[sym] = str(nny.date())
+                  c = sw.get("_cnt") if sw.get("_cnt", {}).get("day") == str(nny.date()) else {"day": str(nny.date()), "n": 0}
+                  c["n"] += 1; sw["_cnt"] = c
+                  state["watch"][sym] = time.time()
+              find_exchange(yf, sym)
+              news = latest_news(yf, sym)
+              o1, o2 = lvl * 1.005, lvl * 0.985
+              avg = (o1 + o2) / 2
+              stop = lvl * 0.96
+              hi5 = float(dd["High"].astype(float).iloc[-5:].max())
+              t1, t2 = avg * 1.06, avg * 1.12
+              t3 = hi5 if hi5 > t2 * 1.03 else avg * 1.20
+              pct = lambda x: f"{(x / avg - 1) * 100:+.0f}%"
+              send(f"🧱 {sym} نازل لدعم قوي — حط أوامرك | {fp(p)}", "\n".join([
+                  f"🧱 الدعم: {fp(lvl)} ({nm}) — ارتد منه {touches} مرات | السهم فوقه بـ {(p / lvl - 1) * 100:.1f}% ونازل",
+                  f"📍 طرف الذيل المتوقع: {fp(o2)} - {fp(lvl)} (الذيل غالباً يكسر الدعم شوي ويرجع)",
+                  "🛒 حط أمرين شراء محددين (Limit) الحين:",
+                  f"   1️⃣ {fp(o1)} (نص)  2️⃣ {fp(o2)} (نص) ← طرف الذيل",
+                  f"🛑 الوقف: {fp(stop)} ({(stop / avg - 1) * 100:.0f}%) — لو قفلت شمعة تحت الدعم بوضوح اطلع",
+                  f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+                  liq_line(dol, rv),
+                  "", news_line(news),
+                  f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+              ]), click=chart(sym), priority=4, tags=["bricks"])
+              return 1
           def low_5d_daily(yf, sym):
               long_base_days(yf, sym, 1.0)
               d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
@@ -2789,7 +2862,7 @@ jobs:
                    tags=["trophy"], actions=acts)
           SUM_AT = [((16, 10), 0, 16 * 60, "📋 ملخص تنبيهات اليوم (بري + جلسة)"),
                     ((20, 10), 16 * 60, 20 * 60, "📋 ملخص تنبيهات الأفتر")]
-          KIND_NAME = {"🔻": "نازل للطلب", "🟢": "يقرّب للطلب", "✅": "ذيل ارتداد", "🧲": "وصل القاع", "✋": "بدأ يوقف",
+          KIND_NAME = {"🔻": "نازل للطلب", "🟢": "يقرّب للطلب", "🧱": "نازل للدعم", "✅": "ذيل ارتداد", "🧲": "وصل القاع", "✋": "بدأ يوقف",
                        "💧": "دخول سيولة", "🔚": "نهاية النزول", "⚡": "سهم يطلع", "🚀": "مرشح يطير"}
           def _nums(pat, txt):
               return [float(v) for v in re.findall(pat, txt)]
@@ -2974,6 +3047,7 @@ jobs:
                          (check_cand(yf, state, sym, d1, now) if CAND_MODE else 0) + \
                          (check_demand(yf, state, sym, d1, now) if DEM_MODE else 0) + \
                          (check_support(yf, state, sym, d1, now) if SUP_MODE else 0) + \
+                         (check_supwick(yf, state, sym, d1, now) if SW_MODE else 0) + \
                          (check_dropend(yf, state, sym, d1, now) if END_MODE else 0) + \
                          (check_liq(yf, state, sym, d1, now) if LIQ_MODE else 0)
               if LONG_MODE:
