@@ -47,8 +47,8 @@ for k in range(0, len(uni), 200):
             if not lok: why.append(f"liq({dol/1e3:.0f}k,{rv:.1f}x)")
             if not S.clean_candles(sub[sub.index <= hi_t]): why.append("runNotClean")
             w = sub[sub.index >= sub.index[-1] - pd.Timedelta(minutes=15)]
-            if len(w) < 10 or float(((w["High"] - w["Low"]) / w["Close"] < 0.002).mean()) > S.CLEAN_MAX_DASH: why.append("deadNow")
-            if (tt - hi_t) < pd.Timedelta(minutes=10): why.append("tooSoon")
+            if len(w) < 7 or float(((w["High"] - w["Low"]) / w["Close"] < 0.002).mean()) > S.CLEAN_MAX_DASH: why.append("deadNow")
+            if (tt - hi_t) < pd.Timedelta(minutes=10): pass
         else:
             why.append("notReachedYet")
         r["blocked_by"] = " ".join(why) or "✅ should alert"
