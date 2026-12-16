@@ -11,4 +11,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -q yfinance pandas numpy
-      - run: python tests/replay_today.py
+      - run: python tests/why_demand.py
