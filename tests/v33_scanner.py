@@ -2061,6 +2061,7 @@ def check_gen(yf, state, sym, d1, now):
     return 1
 DEM_MODE = True      # 🟢 سهم طار اليوم ورجع لمنطقة الطلب (تصحيح 50%-61.8% من حركة اليوم)
 DEM_MIN_RUN = 15.0
+DEM_GREEN_ALERT = False   # 🟢 يقرّب و🟢🟢 قاع مزدوج — ملغية (طلب المستخدم)
 DEM_MIN_BARS = 45    # لازم السهم فيه صفقات في 60 دقيقة اليوم على الأقل
 DEM_MAX = 2          # تنبيهين بالكثير لكل سهم باليوم (الثاني بعد ارتداد واضح)   # طار 20%+ عن إغلاق أمس
 def check_demand(yf, state, sym, d1, now):
@@ -2133,6 +2134,8 @@ def check_demand(yf, state, sym, d1, now):
     where = "داخل المنطقة الحين" if p <= z_hi else f"فوق المنطقة بـ {(p / z_hi - 1) * 100:.0f}%"
     title = (f"🟢🟢 {sym} رجوع ثاني لمنطقة الطلب (قاع مزدوج) | {fp(p)}" if second
              else f"🟢 {sym} يقرّب من منطقة الطلب | {fp(p)}")
+    if not DEM_GREEN_ALERT:
+        return n                                   # 🟢 و🟢🟢 ملغية (طلب المستخدم) — نخلي 🔻 و✅ و🧱
     send(title, "\n".join([
         f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح — {where}",
         f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)}",
