@@ -56,8 +56,8 @@ jobs:
           MAX_EXT = 3.0        # Max ATR from EMA20
           BAR_MIN = 3          # فريم 3 دقايق (يتبنى من شموع الدقيقة)
           # ===== الأسهم =====
-          MIN_PRICE = 0.70
-          MAX_PRICE = 5.00        # الأسهم من 0.70$ إلى 5$ بس
+          MIN_PRICE = 0.10
+          MAX_PRICE = 5.00        # الأسهم تحت 5$ (من 0.10$)
           MAX_START_PRICE = MAX_PRICE
           MAX_MCAP = 10 ** 15   # كل الأسهم تحت 5$ بدون حد للقيمة السوقية
           SCAN_EVERY_SEC = 15  # يفحص الشمعة وهي تتكوّن كل 15 ثانية
