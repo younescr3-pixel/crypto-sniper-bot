@@ -546,6 +546,46 @@ jobs:
                   if k in t:
                       return ("🟢", lb)
               return None
+          def news_levels(yf, sym):
+              """📍 منطقة الطلب وطرف الذيل المتوقع للخبر الإيجابي (طلب المستخدم)"""
+              try:
+                  d = yf.download(sym, period="5d", interval="1m", prepost=True, progress=False, auto_adjust=False)
+                  if isinstance(d.columns, pd.MultiIndex):
+                      d.columns = d.columns.get_level_values(0)
+                  d = d.dropna(subset=["Close"])
+                  if d.empty:
+                      return []
+                  et = d.index.tz_convert(NY)
+                  td = d[et.date == et[-1].date()]
+                  p = float(td["Close"].iloc[-1]); hi = float(td["High"].max())
+                  lo_b = float(td.loc[:td["High"].idxmax(), "Low"].min())
+                  rng = hi - lo_b
+                  if rng < hi * 0.04:                         # ما فيه طلعة واضحة اليوم ← الدعم = قاع اليوم
+                      lo = float(td["Low"].min())
+                      w1, w2 = lo * 1.02, lo
+                      stop = lo * 0.95
+                      t1, t2, t3 = hi, hi * 1.08, hi * 1.15
+                      zl = f"🟢 منطقة الطلب (قاع اليوم): {fp(w2)} - {fp(w1)}"
+                  else:
+                      w1, w2 = hi - rng * 0.5, hi - rng * 0.618
+                      stop = hi - rng * 0.786
+                      t1, t2, t3 = hi, hi + rng * 0.272, hi + rng * 0.618
+                      zl = f"🟢 منطقة الطلب: {fp(hi - rng * 0.618)} - {fp(hi - rng * 0.382)} (طلعة اليوم {fp(lo_b)} ← {fp(hi)})"
+                  avg = (w1 + w2) / 2
+                  pct = lambda x: f"{(x / avg - 1) * 100:+.0f}%"
+                  return [
+                      "",
+                      f"💵 السعر الحين {fp(p)} | قمة اليوم {fp(hi)}",
+                      zl,
+                      f"📍 طرف الذيل المتوقع: {fp(w2)} - {fp(w1)}",
+                      f"🛒 أوامر محددة (Limit): 1️⃣ {fp(w1)} (نص)  2️⃣ {fp(w2)} (نص) ← طرف الذيل",
+                      f"🛑 الوقف: {fp(stop)} ({(stop / avg - 1) * 100:.0f}%)",
+                      f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+                      "💡 لا تطارده لو طار مع الخبر — حط أوامرك تحت وانتظر الذيل",
+                  ]
+              except Exception as e:
+                  log(f"news_levels {sym}: {e}")
+                  return []
           def news_loop(yf, state, stop_at):
               while time.time() < stop_at:
                   t0 = time.time()
@@ -596,6 +636,7 @@ jobs:
                       lines = [
                           f"{imp[0]} {imp[1]}",
                           f"📰 {to_arabic(title)}",
+                      ] + (news_levels(yf, sym) if imp[0] == "🟢" else []) + [
                           "",
                           f"🕒 نزل قبل {age:.0f} دقيقة" + (" — 👀 السهم في قائمة المراقبة" if sym in watch else ""),
                           f"⏰ {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
