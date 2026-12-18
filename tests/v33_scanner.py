@@ -2860,6 +2860,7 @@ def eval_alert(a, d):
         return "⏸️ ما نفّذ", None
     e = sum(filled) / len(filled)
     return "⏳ مفتوحة", (float(after["Close"].iloc[-1]) / e - 1) * 100
+SUM_MODE = False   # 📋 الملخص اليومي — ملغي (طلب المستخدم)
 def daily_summary(yf, state, today, m_from, m_to, label):
     al = [a for a in state["hunter"].get("alog", {}).get(str(today), [])
           if m_from <= (lambda x: x.hour * 60 + x.minute)(datetime.fromtimestamp(a["t"], NY)) < m_to]
@@ -2913,7 +2914,7 @@ def ext_lists_loop(yf, state, stop_at, save):
                 u = list(_cache.get("broad") or [])
                 return u or broad_list(yf)
             # 📋 الملخص اليومي
-            for at, mf, mt, lb in SUM_AT:
+            for at, mf, mt, lb in (SUM_AT if SUM_MODE else []):
                 key = f"sum_{at[0]}"
                 if now.weekday() < 5 and at <= (now.hour, now.minute) < (at[0] + 2, 0) and ex.get(key) != str(today):
                     daily_summary(yf, state, today, mf, mt, lb)
