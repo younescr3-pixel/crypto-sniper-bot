@@ -2576,6 +2576,68 @@ jobs:
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
               ]), click=chart(sym), priority=4, tags=["bricks"])
               return 1
+          AHM_MODE = True        # 🌆 سهم يتحرك في الأفتر ماركت الحين (طلب المستخدم) + طرف الذيل المتوقع
+          AHM_LEVELS = (15, 30, 50)
+          AHM_MIN_DOL = 100_000
+          AHM_DAY_CAP = 25
+          def check_ahmove(yf, state, sym, d1, now):
+              nny = now.astimezone(NY)
+              m = nny.hour * 60 + nny.minute
+              if nny.weekday() >= 5 or not (16 * 60 <= m < 20 * 60):
+                  return 0
+              d1 = d1.dropna(subset=["Close"])
+              if not len(d1) or now - d1.index[-1].to_pydatetime() > timedelta(minutes=5):
+                  return 0
+              et = d1.index.tz_convert(NY)
+              mm = et.hour * 60 + et.minute
+              today = et.date == nny.date()
+              reg = d1[today & (mm >= 570) & (mm < 960)]
+              ah = d1[today & (mm >= 960)]
+              if not len(reg) or len(ah) < 2:
+                  return 0
+              rc = float(reg["Close"].iloc[-1]); p = float(ah["Close"].iloc[-1])
+              if not (MIN_PRICE <= rc <= MAX_PRICE):
+                  return 0
+              chg = (p / rc - 1) * 100
+              lv = [x for x in AHM_LEVELS if chg >= x]
+              if not lv:
+                  return 0
+              st = state["hunter"].setdefault("ahm", {})
+              day = str(nny.date())
+              rec = st.get(sym) if (st.get(sym) or {}).get("day") == day else {"day": day, "lv": 0}
+              if lv[-1] <= rec["lv"]:
+                  return 0
+              cnt = st.get("_cnt") if (st.get("_cnt") or {}).get("day") == day else {"day": day, "n": 0}
+              if cnt["n"] >= AHM_DAY_CAP:
+                  return 0
+              dol = float((ah["Close"] * ah["Volume"]).sum())
+              if dol < AHM_MIN_DOL:
+                  return 0
+              hi = float(ah["High"].max())
+              base = min(rc, float(ah.loc[:ah["High"].idxmax(), "Low"].min()))
+              rng = hi - base
+              w1, w2 = hi - rng * 0.5, hi - rng * 0.618          # طرف الذيل المتوقع
+              stop = w2 * 0.95
+              t1, t2, t3 = hi, hi + rng * 0.272, hi + rng * 0.618
+              avg = (w1 + w2) / 2
+              pct = lambda x: f"{(x / avg - 1) * 100:+.0f}%"
+              with _lock:
+                  rec["lv"] = lv[-1]; st[sym] = rec
+                  cnt["n"] += 1; st["_cnt"] = cnt
+                  state["watch"][sym] = time.time()
+              news = latest_news(yf, sym)
+              send(f"🌆 {sym} يتحرك في الأفتر ماركت +{chg:.0f}% | {fp(p)}", "\n".join([
+                  f"📈 إغلاق السوق {fp(rc)} ← الحين {fp(p)} (+{chg:.0f}%) | أعلى {fp(hi)} (+{(hi / rc - 1) * 100:.0f}%)",
+                  f"💵 سيولة الأفتر: {dol / 1e3:,.0f} ألف$",
+                  f"📍 طرف الذيل المتوقع لو صحّح: {fp(w2)} - {fp(w1)}",
+                  f"🛒 أوامر محددة (Limit): 1️⃣ {fp(w1)} (نص)  2️⃣ {fp(w2)} (نص) ← طرف الذيل",
+                  f"🛑 الوقف: {fp(stop)} ({(stop / avg - 1) * 100:.0f}%)",
+                  f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
+                  "💡 لا تطارده فوق — حط أوامرك تحت وانتظر الذيل",
+                  "", news_line(news),
+                  f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — أفتر ماركت",
+              ]), click=chart(sym), priority=4, tags=["city_sunset"])
+              return 1
           def low_5d_daily(yf, sym):
               long_base_days(yf, sym, 1.0)
               d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
@@ -3188,6 +3250,7 @@ jobs:
                          (check_demand(yf, state, sym, d1, now) if DEM_MODE else 0) + \
                          (check_support(yf, state, sym, d1, now) if SUP_MODE else 0) + \
                          (check_supwick(yf, state, sym, d1, now) if SW_MODE else 0) + \
+                         (check_ahmove(yf, state, sym, d1, now) if AHM_MODE else 0) + \
                          (check_dropend(yf, state, sym, d1, now) if END_MODE else 0) + \
                          (check_liq(yf, state, sym, d1, now) if LIQ_MODE else 0)
               if LONG_MODE:
