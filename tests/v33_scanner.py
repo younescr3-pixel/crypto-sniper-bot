@@ -2942,8 +2942,8 @@ def track_one(yf, state, sym, save):
     last15 = td[td.index >= td.index[-1] - pd.Timedelta(minutes=15)]
     prev15 = td[(td.index < td.index[-1] - pd.Timedelta(minutes=15)) & (td.index >= td.index[-1] - pd.Timedelta(minutes=30))]
     d15 = float((last15["Close"] * last15["Volume"]).sum()); d15p = float((prev15["Close"] * prev15["Volume"]).sum())
-    sup = float(last15["Low"].min())
-    exit_lvl = max(vwap * 0.98, sup * 0.99) if p > vwap else sup * 0.99
+    sup = float(td["Low"].iloc[-6:-1].min()) if len(td) > 6 else float(td["Low"].min())   # قاع آخر 5 شموع
+    exit_lvl = max(vwap * 0.98, sup * 0.99) if p >= vwap else sup * 0.99
     if d15p > 0 and d15 >= d15p * 1.3: liq = f"🟢 قوية وتزيد ({d15 / 1e3:,.0f} ألف$ آخر 15 دقيقة، {d15 / d15p:.1f}x)"
     elif d15p > 0 and d15 <= d15p * 0.6: liq = f"🔴 تضعف ({d15 / 1e3:,.0f} ألف$ آخر 15 دقيقة، {d15 / d15p:.1f}x)"
     else: liq = f"🟡 ثابتة ({d15 / 1e3:,.0f} ألف$ آخر 15 دقيقة)"
