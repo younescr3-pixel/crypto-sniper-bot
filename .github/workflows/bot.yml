@@ -111,7 +111,8 @@ jobs:
           EX_AH_DOLLARS = 50_000    # سيولة الأفتر ماركت ≥ 50 ألف $
           EX_ON_DOLLARS = 20_000    # سيولة الليل ≥ 20 ألف $ (الليل أخف)
           EX_LIST_N = 15
-          EX_AH_AT = (20, 20)       # الأفتر ماركت ينتهي 8:00 مساءً نيويورك ← نرسل 8:20 (4:20 فجر الرياض)
+          EX_AH_AT = (3, 30)        # 🌆 أفتر ماركت أمس ← نرسل 3:30 فجر نيويورك (11:30 ظهر الرياض) — طلب المستخدم
+          EX_PM_AT = (9, 10)        # 📈 الأكثر ارتفاعاً في البريماركت ← 9:10 نيويورك (5:10 العصر الرياض) قبل الافتتاح
           EX_ON_AT = (4, 20)        # الليل ينتهي 4:00 فجر نيويورك ← نرسل 4:20 (12:20 ظهر الرياض)
           # ===== 🌆 تنبيه لحظي في الأفتر ماركت (أسعار ياهو) — شمعة قوية بس =====
           AH_LIVE = True
@@ -2757,7 +2758,7 @@ jobs:
               return ref
           def send_ext_list(kind, rows, state):
               cands = set(((state["hunter"].get("cand") or {}).get("list") or {}).keys())
-              name = "🌆 تحركات الأفتر ماركت" if kind == "ah" else "🌃 تحركات التداول الليلي"
+              name = {"ah": "🌆 تحركات الأفتر ماركت أمس", "pm": "📈 الأكثر ارتفاعاً قبل الافتتاح"}.get(kind, "🌃 تحركات التداول الليلي")
               if not rows:
                   send(f"{name} — ما فيه شي قوي", f"ما فيه سهم تحت {MAX_PRICE:.0f}$ طلع {EX_MIN_UP:.0f}%+ بسيولة كافية", priority=2, tags=["zzz"])
                   return
@@ -2773,7 +2774,7 @@ jobs:
                   if pi == len(parts):
                       lines += ["", "⏱️ بيانات Alpaca متأخرة 15 دقيقة", "👀 هذي أسهم تحركت قبل الافتتاح — راقبها في البريماركت"]
                   send(f"{name} ({pi}/{len(parts)})", "\n".join(lines), click=acts[0][1], priority=3,
-                       tags=["city_sunset" if kind == "ah" else "night_with_stars"], actions=acts)
+                       tags=[{"ah": "city_sunset", "pm": "chart_with_upwards_trend"}.get(kind, "night_with_stars")], actions=acts)
           TOP3_AT = (9, 0)      # 🏆 أفضل 3 أسهم اليوم: 9:00 الصبح نيويورك (5 العصر الرياض) قبل الافتتاح
           TOP3_MIN_UP = 8.0     # طالع 8%+ في البريماركت
           TOP3_MIN_DOL = 100_000
@@ -2943,7 +2944,7 @@ jobs:
               for k in range(0, len(lines), 30):
                   send(f"{label} — التفاصيل {k // 30 + 1}", "\n".join(lines[k:k + 30]), priority=2, tags=["clipboard"])
           def ext_lists_loop(yf, state, stop_at, save):
-              """يرسل قائمة الأفتر 8:20 مساءً نيويورك، وقائمة الليل 4:20 فجراً — حتى والسوق مقفل"""
+              """🌆 أفتر أمس 11:30 ظهر الرياض، 🌃 الليل 12:20 ظهر، 📈 البريماركت 5:10 العصر — حتى والسوق مقفل"""
               if not ALPACA_KEY:
                   return
               while time.time() < stop_at:
@@ -2971,14 +2972,26 @@ jobs:
                           ex["top3"] = str(today)                  # نعلّم بعد الإرسال (عشان إعادة التشغيل ما تضيّعه)
                           save()
                       # 🌆 الأفتر ماركت لليوم (أيام التداول)
-                      if now.weekday() < 5 and (now.hour, now.minute) >= EX_AH_AT and ex.get("ah") != str(today):
+                      if now.weekday() < 5 and EX_AH_AT <= (now.hour, now.minute) < (9, 0) and ex.get("ah") != str(today):
+                          pd_ = today - timedelta(days=3 if today.weekday() == 0 else 1)     # آخر يوم تداول
                           syms = uni()
-                          ref = regular_closes(syms, today)
-                          rows = ext_movers(syms, datetime(today.year, today.month, today.day, 16, 0, tzinfo=NY),
-                                            datetime(today.year, today.month, today.day, 20, 0, tzinfo=NY), "sip", ref, EX_AH_DOLLARS)
+                          ref = regular_closes(syms, pd_)
+                          rows = ext_movers(syms, datetime(pd_.year, pd_.month, pd_.day, 16, 0, tzinfo=NY),
+                                            datetime(pd_.year, pd_.month, pd_.day, 20, 0, tzinfo=NY), "sip", ref, EX_AH_DOLLARS)
                           ex["ah"] = str(today)
                           log(f"🌆 أفتر ماركت: {len(rows)} سهم")
                           send_ext_list("ah", rows, state)
+                          save()
+                      # 📈 الأكثر ارتفاعاً في البريماركت قبل الافتتاح
+                      if now.weekday() < 5 and EX_PM_AT <= (now.hour, now.minute) < (9, 30) and ex.get("pm") != str(today):
+                          pd_ = today - timedelta(days=3 if today.weekday() == 0 else 1)
+                          syms = syms or uni()
+                          ref = regular_closes(syms, pd_)
+                          rows = ext_movers(syms, datetime(today.year, today.month, today.day, 4, 0, tzinfo=NY),
+                                            datetime.now(timezone.utc) - timedelta(minutes=16), "sip", ref, EX_AH_DOLLARS)
+                          ex["pm"] = str(today)
+                          log(f"📈 البريماركت: {len(rows)} سهم")
+                          send_ext_list("pm", rows, state)
                           save()
                       # 🌃 الليل: من 8 مساءً آخر يوم تداول إلى 4 فجر اليوم
                       if now.weekday() < 5 and (now.hour, now.minute) >= EX_ON_AT and now.hour < 9 and ex.get("on") != str(today):
