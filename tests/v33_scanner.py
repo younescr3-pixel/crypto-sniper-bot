@@ -2061,7 +2061,7 @@ def check_gen(yf, state, sym, d1, now):
     return 1
 DEM_MODE = True      # 🟢 سهم طار اليوم ورجع لمنطقة الطلب (تصحيح 50%-61.8% من حركة اليوم)
 DEM_MIN_RUN = 15.0
-DEM_ONLY_GREEN = True   # بس 🟢 يقرّب من الطلب (طلب المستخدم) — 🔻 ✅ 🟢🟢 🧱 موقفة، الأخبار باقية
+DEM_ONLY_GREEN = True   # 🟢 يقرّب + 🔻 نازل للطلب بس (طلب المستخدم) — ✅ 🟢🟢 🧱 موقفة، الأخبار باقية
 DEM_MIN_BARS = 45    # لازم السهم فيه صفقات في 60 دقيقة اليوم على الأقل
 DEM_MAX = 2          # تنبيهين بالكثير لكل سهم باليوم (الثاني بعد ارتداد واضح)   # طار 20%+ عن إغلاق أمس
 def check_demand(yf, state, sym, d1, now):
@@ -2112,7 +2112,7 @@ def check_demand(yf, state, sym, d1, now):
     t1, t2, t3 = hi - 0.236 * rng, hi, hi + 0.272 * rng
     tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
     n = 0 if DEM_ONLY_GREEN else check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
-    n += 0 if DEM_ONLY_GREEN else check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t)
+    n += check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t)
     if zone_done:
         return n
     # 🟢 ننبه وهو يقرّب من المنطقة (قبل يوصلها الذيل) عشان تلحق تحط أمر شراء محدد
@@ -2196,7 +2196,7 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
         f"🛑 الوقف: {fp(sl)} ({(sl / avg - 1) * 100:.0f}% من المتوسط) — حطه أول ما ينفّذ أي أمر",
         f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
         liq_line(dol, rv),
-        "💡 الذيل ينزل لأوامرك وتنفّذ لحالها — ولو ارتد قبلها يجيك ✅",
+        "💡 الذيل ينزل لأوامرك وتنفّذ لحالها",
     ] + tail), click=chart(sym), priority=5, tags=["small_red_triangle_down"])
     return 1
 WICK_MAX = 2          # ✅ تنبيه ذيل الارتداد: مرتين بالكثير لكل سهم باليوم
