@@ -2903,7 +2903,7 @@ def daily_summary(yf, state, today, m_from, m_to, label):
         send(f"{label} — التفاصيل {k // 30 + 1}", "\n".join(lines[k:k + 30]), priority=2, tags=["clipboard"])
 # ===== 👁️ متابعة سهم بالاسم (طلب المستخدم): السيولة + الأهداف + متى تطلع =====
 TRACK_SYMS = ["WFF"]
-TRK_UPDATE_MIN = 30          # تحديث السيولة كل 30 دقيقة
+TRK_UPDATE_MIN = 15          # تحديث (فيه دخول ولا لا + السيولة) كل 15 دقيقة
 def _trk_levels(lo, hi):
     rng = hi - lo
     return [hi + rng * 0.272, hi + rng * 0.618, hi + rng * 1.0]
@@ -2948,10 +2948,31 @@ def track_one(yf, state, sym, save):
     elif d15p > 0 and d15 <= d15p * 0.6: liq = f"🔴 تضعف ({d15 / 1e3:,.0f} ألف$ آخر 15 دقيقة، {d15 / d15p:.1f}x)"
     else: liq = f"🟡 ثابتة ({d15 / 1e3:,.0f} ألف$ آخر 15 دقيقة)"
     tline = " | ".join(f"{fp(t)} ({(t / p - 1) * 100:+.0f}%)" for t in tg)
+    # 🛒 هل فيه دخول الحين؟
+    rng = hi - lo_before
+    z_hi, z_lo = hi - rng * 0.382, hi - rng * 0.618
+    hi10 = float(td["High"].iloc[-11:-1].max()) if len(td) > 11 else hi
+    lc, lo1, op1 = float(td["Close"].iloc[-1]), float(td["Low"].iloc[-1]), float(td["Open"].iloc[-1])
+    if p >= vwap and lc > hi10 and d15 >= d15p:
+        ek = "brk"; stp = max(vwap * 0.97, sup * 0.99)
+        eline = f"🛒 فيه دخول — كسر بسيولة: ادخل {fp(p)} | الوقف {fp(stp)} ({(stp / p - 1) * 100:.0f}%)"
+    elif z_lo <= lo1 <= z_hi and lc > op1 and lc > lo1 * 1.01:
+        ek = "bnc"; stp = z_lo * 0.96
+        eline = f"🛒 فيه دخول — ارتد بذيل من منطقة الطلب ({fp(z_lo)}-{fp(z_hi)}): ادخل {fp(p)} | الوقف {fp(stp)}"
+    elif z_lo * 0.98 <= p <= z_hi * 1.03:
+        ek = "dem"; lim = max(z_lo, min(p * 0.99, (z_lo + z_hi) / 2)); stp = z_lo * 0.96
+        eline = f"🛒 فيه دخول من منطقة الطلب ({fp(z_lo)}-{fp(z_hi)}): حط أمر محدد (Limit) {fp(lim)} | الوقف {fp(stp)}"
+    elif p < z_lo * 0.98:
+        ek = None
+        eline = f"❌ ما فيه دخول — كسر منطقة الطلب ({fp(z_lo)}) — انتظر يرجع فوقها"
+    else:
+        ek = None
+        eline = f"⏳ ما فيه دخول الحين — انتظر ينزل لـ {fp(z_hi)} (الطلب) أو يكسر {fp(max(vwap, hi10))} بسيولة"
     body = [
         f"💵 السعر {fp(p)} ({(p / pc - 1) * 100:+.0f}% عن إغلاق أمس {fp(pc)}) | قمة اليوم {fp(hi)}",
         f"💧 السيولة: {liq}",
         f"📊 حجم اليوم {vol / 1e6:.1f} مليون سهم = {dol / 1e6:.1f} مليون$ | VWAP {fp(vwap)} ({'فوقه ✅' if p >= vwap else 'تحته ⚠️'})",
+        eline,
         f"🎯 الأهداف: {tline}",
         f"🚪 اطلع لو قفلت شمعة تحت {fp(exit_lvl)}",
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
@@ -2983,6 +3004,10 @@ def track_one(yf, state, sym, save):
         st["bt"] = now_t
         send(f"🚀 {sym} يكسر قمة اليوم بسيولة | {fp(p)}", "\n".join(body), click=chart(sym), priority=5, tags=["rocket"]); sent = True
     st["hi_seen"] = max(hi, st.get("hi_seen", 0))
+    # 🛒 تنبيه دخول (مرة كل 20 دقيقة لكل نوع)
+    if ek and not sent and now_t - st.get("e_" + ek, 0) > 20 * 60:
+        st["e_" + ek] = now_t
+        send(f"🛒 {sym} فيه دخول الحين | {fp(p)}", "\n".join(body), click=chart(sym), priority=5, tags=["shopping_cart"]); sent = True
     # 👁️ أول رسالة + تحديث كل 30 دقيقة
     if not sent and now_t - st.get("ut", 0) > TRK_UPDATE_MIN * 60:
         first = not st.get("ut")
