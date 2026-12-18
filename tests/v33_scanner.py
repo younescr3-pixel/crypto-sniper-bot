@@ -2061,6 +2061,7 @@ def check_gen(yf, state, sym, d1, now):
     return 1
 DEM_MODE = True      # 🟢 سهم طار اليوم ورجع لمنطقة الطلب (تصحيح 50%-61.8% من حركة اليوم)
 DEM_MIN_RUN = 15.0
+DEM_ONLY_GREEN = True   # بس 🟢 يقرّب من الطلب (طلب المستخدم) — 🔻 ✅ 🟢🟢 🧱 موقفة، الأخبار باقية
 DEM_MIN_BARS = 45    # لازم السهم فيه صفقات في 60 دقيقة اليوم على الأقل
 DEM_MAX = 2          # تنبيهين بالكثير لكل سهم باليوم (الثاني بعد ارتداد واضح)   # طار 20%+ عن إغلاق أمس
 def check_demand(yf, state, sym, d1, now):
@@ -2110,14 +2111,16 @@ def check_demand(yf, state, sym, d1, now):
         return 0                                   # والحين فيه تداول حقيقي (مو شموع ميتة)
     t1, t2, t3 = hi - 0.236 * rng, hi, hi + 0.272 * rng
     tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
-    n = check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
-    n += check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t)
+    n = 0 if DEM_ONLY_GREEN else check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
+    n += 0 if DEM_ONLY_GREEN else check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t)
     if zone_done:
         return n
     # 🟢 ننبه وهو يقرّب من المنطقة (قبل يوصلها الذيل) عشان تلحق تحط أمر شراء محدد
     if not (z_lo * 0.97 <= p <= z_hi * 1.06):
         return n
     second = bool(rec)
+    if second and DEM_ONLY_GREEN:
+        return n
     if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
         since = tday[tday.index >= pd.Timestamp(rec["t"], unit="s", tz="UTC")]
         if not len(since) or float(since["High"].max()) < z_hi * 1.05:
@@ -2136,11 +2139,12 @@ def check_demand(yf, state, sym, d1, now):
     send(title, "\n".join([
         f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح — {where}",
         f"🟢 منطقة الطلب: {fp(z_lo)} - {fp(z_hi)}",
-        f"🛒 حط أمر شراء محدد (Limit): {fp(lim)} ← طرف الذيل المتوقع",
+        f"📍 طرف الشمعة المتوقع: {fp(hi - 0.618 * rng)} - {fp(hi - 0.5 * rng)}",
+        f"🛒 الدخول: أمر شراء محدد (Limit) عند {fp(lim)}",
         f"🛑 الوقف: {fp(sl)} ({(sl / lim - 1) * 100:.0f}%) — حطه أول ما ينفّذ الشراء",
         f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
         liq_line(dol, rv),
-        "💡 لا تشتري بأمر سوق | ولو ما وصل للأمر وارتد، يجيك ✅ لما تقفل شمعة بذيل",
+        "💡 لا تشتري بأمر سوق — حط الأمر المحدد الحين وانتظر الذيل",
         *(["🔁 ارتد من المنطقة قبل ورجع لها — المشترين يدافعون عنها"] if second else []),
         "", news_line(news),
     ] + tail), click=chart(sym), priority=4, tags=["green_circle"])
@@ -2456,7 +2460,7 @@ def check_dropend(yf, state, sym, d1, now):
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
     ]), click=chart(sym), priority=4, tags=["end"])
     return 1
-SW_MODE = True         # 🧱 نازل لدعم قوي (ارتد منه مرتين+) — حط أوامرك قبل الذيل
+SW_MODE = False        # 🧱 نازل لدعم قوي (ارتد منه مرتين+) — حط أوامرك قبل الذيل
 SW_MIN_TOUCH = 2
 SW_DAY_CAP = 15
 def check_supwick(yf, state, sym, d1, now):
