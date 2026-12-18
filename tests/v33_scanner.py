@@ -2901,6 +2901,103 @@ def daily_summary(yf, state, today, m_from, m_to, label):
         lines.append(f"{tm} {a['kind']} {a['sym']} → {res}" + (f" ({pnl:+.1f}%)" if pnl is not None else ""))
     for k in range(0, len(lines), 30):
         send(f"{label} — التفاصيل {k // 30 + 1}", "\n".join(lines[k:k + 30]), priority=2, tags=["clipboard"])
+# ===== 👁️ متابعة سهم بالاسم (طلب المستخدم): السيولة + الأهداف + متى تطلع =====
+TRACK_SYMS = ["WFF"]
+TRK_UPDATE_MIN = 30          # تحديث السيولة كل 30 دقيقة
+def _trk_levels(lo, hi):
+    rng = hi - lo
+    return [hi + rng * 0.272, hi + rng * 0.618, hi + rng * 1.0]
+def track_one(yf, state, sym, save):
+    nny = datetime.now(NY)
+    m = nny.hour * 60 + nny.minute
+    if nny.weekday() >= 5 or not (4 * 60 <= m < 20 * 60):
+        return
+    d = yf.download(sym, period="5d", interval="1m", prepost=True, progress=False, auto_adjust=False)
+    if d is None or d.empty:
+        return
+    if isinstance(d.columns, pd.MultiIndex):
+        d.columns = d.columns.get_level_values(0)
+    d = d.dropna(subset=["Close"])
+    et = d.index.tz_convert(NY)
+    td = d[et.date == nny.date()]
+    prev = d[(et.date < nny.date()) & ((et.hour * 60 + et.minute) >= 570) & ((et.hour * 60 + et.minute) < 960)]
+    if len(td) < 3:
+        return
+    tet = td.index.tz_convert(NY)
+    reg = td[(tet.hour * 60 + tet.minute) >= 570]
+    pc = float(prev["Close"].iloc[-1]) if len(prev) else float(td["Open"].iloc[0])
+    p = float(td["Close"].iloc[-1]); hi = float(td["High"].max()); lo = float(td["Low"].min())
+    lo_before = float(td.loc[:td["High"].idxmax(), "Low"].min())
+    v = reg if len(reg) else td
+    vol = float(v["Volume"].sum()); dol = float((v["Close"] * v["Volume"]).sum())
+    vwap = dol / vol if vol > 0 else p
+    st = state["hunter"].setdefault("trk", {}).setdefault(sym, {})
+    day = str(nny.date())
+    if st.get("day") != day:
+        st.clear(); st["day"] = day
+    if not st.get("tg"):
+        st["tg"] = _trk_levels(lo_before, hi); st["hit"] = 0
+    tg = st["tg"]
+    # آخر 15 دقيقة: سيولة وقاع قريب (الدعم)
+    last15 = td[td.index >= td.index[-1] - pd.Timedelta(minutes=15)]
+    prev15 = td[(td.index < td.index[-1] - pd.Timedelta(minutes=15)) & (td.index >= td.index[-1] - pd.Timedelta(minutes=30))]
+    d15 = float((last15["Close"] * last15["Volume"]).sum()); d15p = float((prev15["Close"] * prev15["Volume"]).sum())
+    sup = float(last15["Low"].min())
+    exit_lvl = max(vwap * 0.98, sup * 0.99) if p > vwap else sup * 0.99
+    if d15p > 0 and d15 >= d15p * 1.3: liq = f"🟢 قوية وتزيد ({d15 / 1e3:,.0f} ألف$ آخر 15 دقيقة، {d15 / d15p:.1f}x)"
+    elif d15p > 0 and d15 <= d15p * 0.6: liq = f"🔴 تضعف ({d15 / 1e3:,.0f} ألف$ آخر 15 دقيقة، {d15 / d15p:.1f}x)"
+    else: liq = f"🟡 ثابتة ({d15 / 1e3:,.0f} ألف$ آخر 15 دقيقة)"
+    tline = " | ".join(f"{fp(t)} ({(t / p - 1) * 100:+.0f}%)" for t in tg)
+    body = [
+        f"💵 السعر {fp(p)} ({(p / pc - 1) * 100:+.0f}% عن إغلاق أمس {fp(pc)}) | قمة اليوم {fp(hi)}",
+        f"💧 السيولة: {liq}",
+        f"📊 حجم اليوم {vol / 1e6:.1f} مليون سهم = {dol / 1e6:.1f} مليون$ | VWAP {fp(vwap)} ({'فوقه ✅' if p >= vwap else 'تحته ⚠️'})",
+        f"🎯 الأهداف: {tline}",
+        f"🚪 اطلع لو قفلت شمعة تحت {fp(exit_lvl)}",
+        f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
+    ]
+    now_t = time.time()
+    sent = False
+    # 🎯 هدف تحقق
+    while st["hit"] < 3 and hi >= tg[st["hit"]]:
+        k = st["hit"]; st["hit"] += 1
+        send(f"🎯 {sym} حقق الهدف {k + 1}: {fp(tg[k])} | {fp(p)}", "\n".join(
+            [("💰 بيع جزء وارفع الوقف لنقطة دخولك" if k < 2 else "🏁 آخر هدف — بيع الباقي أو ارفع الوقف تحت آخر شمعة")] + body),
+            click=chart(sym), priority=5, tags=["dart"]); sent = True
+        if st["hit"] == 3:
+            st["tg"] = _trk_levels(lo_before, hi); st["hit"] = 0; tg = st["tg"]
+    # 🚪 إشارة خروج: إغلاق دقيقتين تحت مستوى الخروج المحفوظ
+    xl = st.get("xl")
+    c2 = td["Close"].iloc[-2:].astype(float)
+    if xl and len(c2) == 2 and (c2 < xl).all() and now_t - st.get("xt", 0) > 20 * 60:
+        st["xt"] = now_t
+        send(f"🚪 {sym} إشارة خروج — كسر {fp(xl)} | {fp(p)}", "\n".join(
+            ["⚠️ قفل شمعتين تحت مستوى الخروج — لو أنت داخل فكر تطلع أو قلّل"] + body),
+            click=chart(sym), priority=5, tags=["door"]); sent = True
+    elif p <= hi * 0.85 and not st.get("dd15"):
+        st["dd15"] = 1
+        send(f"🔻 {sym} نزل 15% من القمة {fp(hi)} | {fp(p)}", "\n".join(["⚠️ تصحيح قوي — انتبه للوقف"] + body),
+             click=chart(sym), priority=5, tags=["warning"]); sent = True
+    # 🚀 كسر قمة اليوم بسيولة
+    if p > st.get("hi_seen", hi) * 1.005 and d15 >= d15p and now_t - st.get("bt", 0) > 15 * 60:
+        st["bt"] = now_t
+        send(f"🚀 {sym} يكسر قمة اليوم بسيولة | {fp(p)}", "\n".join(body), click=chart(sym), priority=5, tags=["rocket"]); sent = True
+    st["hi_seen"] = max(hi, st.get("hi_seen", 0))
+    # 👁️ أول رسالة + تحديث كل 30 دقيقة
+    if not sent and now_t - st.get("ut", 0) > TRK_UPDATE_MIN * 60:
+        first = not st.get("ut")
+        st["ut"] = now_t
+        send(f"👁️ {sym} {'بدأت متابعته' if first else 'تحديث'} | {fp(p)}", "\n".join(body), click=chart(sym), priority=4, tags=["eyes"])
+    st["xl"] = exit_lvl
+    save()
+def track_loop(yf, state, stop_at, save):
+    while time.time() < stop_at:
+        for sym in TRACK_SYMS:
+            try:
+                track_one(yf, state, sym, save)
+            except Exception as e:
+                log(f"track {sym}: {e}")
+        time.sleep(60)
 def ext_lists_loop(yf, state, stop_at, save):
     """🌆 أفتر أمس 11:30 ظهر الرياض، 🌃 الليل 12:20 ظهر، 📈 البريماركت 5:10 العصر — حتى والسوق مقفل"""
     if not ALPACA_KEY:
@@ -3287,6 +3384,8 @@ def main():
     end_at = time.time() + RUN_MINUTES * 60
     if EXT_LISTS:
         threading.Thread(target=ext_lists_loop, args=(yf, state, end_at - 90, save), daemon=True).start()
+    if TRACK_SYMS:
+        threading.Thread(target=track_loop, args=(yf, state, end_at - 90, save), daemon=True).start()
     # ننتظر بداية الجلسة بدل ما نطلع (عشان نصيد أول شمعة الساعة 12 الرياض)
     wait = 0
     while not session(datetime.now(timezone.utc) + timedelta(seconds=wait)) and wait < 7 * 24 * 3600:
