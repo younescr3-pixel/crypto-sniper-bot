@@ -2611,7 +2611,11 @@ jobs:
               if cnt["n"] >= AHM_DAY_CAP:
                   return 0
               dol = float((ah["Close"] * ah["Volume"]).sum())
-              if dol < AHM_MIN_DOL:
+              rdol = float((reg["Close"] * reg["Volume"]).sum())
+              if dol <= 0:                                   # ياهو ما يعطي حجم الأفتر غالباً ← نعتمد سيولة اليوم + عدد الشموع
+                  if rdol < 300_000 or len(ah) < 4:
+                      return 0
+              elif dol < AHM_MIN_DOL:
                   return 0
               hi = float(ah["High"].max())
               base = min(rc, float(ah.loc[:ah["High"].idxmax(), "Low"].min()))
@@ -2628,7 +2632,7 @@ jobs:
               news = latest_news(yf, sym)
               send(f"🌆 {sym} يتحرك في الأفتر ماركت +{chg:.0f}% | {fp(p)}", "\n".join([
                   f"📈 إغلاق السوق {fp(rc)} ← الحين {fp(p)} (+{chg:.0f}%) | أعلى {fp(hi)} (+{(hi / rc - 1) * 100:.0f}%)",
-                  f"💵 سيولة الأفتر: {dol / 1e3:,.0f} ألف$",
+                  (f"💵 سيولة الأفتر: {dol / 1e3:,.0f} ألف$" if dol > 0 else f"💵 سيولة اليوم: {rdol / 1e3:,.0f} ألف$ | {len(ah)} شمعة في الأفتر"),
                   f"📍 طرف الذيل المتوقع لو صحّح: {fp(w2)} - {fp(w1)}",
                   f"🛒 أوامر محددة (Limit): 1️⃣ {fp(w1)} (نص)  2️⃣ {fp(w2)} (نص) ← طرف الذيل",
                   f"🛑 الوقف: {fp(stop)} ({(stop / avg - 1) * 100:.0f}%)",
