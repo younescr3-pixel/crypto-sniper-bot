@@ -636,7 +636,7 @@ jobs:
                       lines = [
                           f"{imp[0]} {imp[1]}",
                           f"📰 {to_arabic(title)}",
-                      ] + (news_levels(yf, sym) if imp[0] == "🟢" else []) + [
+                      ] + news_levels(yf, sym) + [
                           "",
                           f"🕒 نزل قبل {age:.0f} دقيقة" + (" — 👀 السهم في قائمة المراقبة" if sym in watch else ""),
                           f"⏰ {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
