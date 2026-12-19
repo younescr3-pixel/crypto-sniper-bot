@@ -3009,7 +3009,7 @@ def daily_summary(yf, state, today, m_from, m_to, label):
     for k in range(0, len(lines), 30):
         send(f"{label} — التفاصيل {k // 30 + 1}", "\n".join(lines[k:k + 30]), priority=2, tags=["clipboard"])
 # ===== 👁️ متابعة سهم بالاسم (طلب المستخدم): السيولة + الأهداف + متى تطلع =====
-TRACK_SYMS = ["WFF"]
+TRACK_SYMS = []          # 👁️ متابعة سهم بالاسم — فاضية (أوقفنا WFF بطلب المستخدم)
 TRK_UPDATE_MIN = 15          # تحديث (فيه دخول ولا لا + السيولة) كل 15 دقيقة
 def _trk_levels(lo, hi):
     rng = hi - lo
