@@ -4,7 +4,7 @@ A = [a for a in json.load(open("tests/alerts_eval.json")) if a["kind"] in ("🔻
 syms = sorted({a["sym"] for a in A}); data = {}; daily = {}
 for k in range(0, len(syms), 60):
     ch = syms[k:k+60]
-    dl = yf.download(ch, start="2026-12-10", interval="1m", prepost=True, group_by="ticker", progress=False, threads=True, auto_adjust=False)
+    dl = yf.download(ch, start="2026-12-12", interval="1m", prepost=True, group_by="ticker", progress=False, threads=True, auto_adjust=False)
     dd = yf.download(ch, period="3mo", interval="1d", group_by="ticker", progress=False, threads=True, auto_adjust=False)
     for s in ch:
         try: data[s] = dl[s].dropna(subset=["Close"])
