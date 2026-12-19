@@ -77,7 +77,7 @@ def analyze(inst, base, vol, st):
     p = rows[-1][4]; runkey = f"{inst}|{fp(hi)}"
     seen = st["seen"]; now_ms = rows[-1][0]
     b3 = [b for b in bars3(rows[hi_i:]) if b[0] + 180000 <= now_ms + 60000]   # شموع 3د مقفلة بعد القمة
-    run_txt = f"🚀 طارت من {fp(bot)} إلى {fp(hi)} (+{(hi / bot - 1) * 100:.0f}%) في آخر {max(1, (len(rows) - 0) // 60)} ساعات | سيولة 24س {vol / 1e6:.1f} مليون$"
+    run_txt = f"🚀 طارت من {fp(bot)} إلى {fp(hi)} (+{(hi / bot - 1) * 100:.0f}%) في آخر 5 ساعات | سيولة 24س {vol / 1e6:.1f} مليون$"
     click = f"https://www.tradingview.com/chart/?symbol=OKX:{base}USDT"
     # 🔻 نازل للطلب — حط أوامرك (مرة لكل طلعة)
     if len(b3) >= 3 and (runkey + "|red") not in seen and z38 < p <= z38 * 1.12:
