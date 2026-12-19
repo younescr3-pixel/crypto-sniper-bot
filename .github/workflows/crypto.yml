@@ -1,0 +1,43 @@
+name: Crypto Weekend Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: crypto
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 58
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: crypto_state.json
+          key: crypto-state-${{ github.run_id }}
+          restore-keys: crypto-state-
+      - name: Run crypto radar
+        run: python tests/crypto_bot.py
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: crypto_state.json
+          key: crypto-state-${{ github.run_id }}
+      - name: Start next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f STOP ]; then echo "التجربة انتهت"; exit 0; fi
+          gh workflow run crypto.yml --ref main -R ${{ github.repository }} || true
