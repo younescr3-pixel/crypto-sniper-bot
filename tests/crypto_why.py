@@ -3,7 +3,7 @@ os.environ["DRY"] = "1"
 src = open("tests/crypto_bot.py").read().replace('if __name__ == "__main__":\n    main()', '')
 exec(src)
 tk = tickers()
-c = sorted([x for x in tk if (x[3] / x[4] - 1) * 100 >= 10], key=lambda x: -x[5])
+c = sorted([x for x in tk if (x[3] / x[4] - 1) * 100 >= 8], key=lambda x: -x[5])
 print("عملات بسيولة 1م$+:", len(tk), "| مدى 24س 10%+:", len(c))
 for inst, base, last, hi24, lo24, vol in c[:30]:
     rows = candles(inst)
