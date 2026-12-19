@@ -6,8 +6,8 @@ RIYADH = dt.timezone(dt.timedelta(hours=3))
 UNTIL = dt.datetime(2026, 12, 21, 12, 0, tzinfo=RIYADH)       # التجربة لين الاثنين الظهر
 RUN_SEC = int(os.environ.get("RUN_SEC", 54 * 60))
 STABLE = {"USDC", "FDUSD", "TUSD", "DAI", "USDP", "PYUSD", "EURT", "USDE", "USDD", "BUSD", "XAUT", "PAXG", "USDG", "RLUSD", "EUR", "USDQ", "AUSD"}
-MIN_VOL = 1_000_000      # سيولة 24 ساعة 1 مليون$+
-MIN_RUN = 15.0           # طلعة 15%+ في آخر 5 ساعات
+MIN_VOL = 500_000        # سيولة 24 ساعة 500 ألف$+
+MIN_RUN = 8.0            # طلعة 8%+ في آخر 5 ساعات (الكريبتو أهدى من الأسهم)
 DAY_CAP = 40
 def get(u):
     return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=20).read())
@@ -107,7 +107,7 @@ def main():
         log("انتهت التجربة"); open("STOP", "w").write("1"); return
     if not st.get("hello"):
         st["hello"] = 1
-        send("🪙 بدأت تجربة الكريبتو", "🔻 حط أوامرك (نازل للطلب) — ✅ ادخل الحين (ارتد بذيل)\n📍 طرف الذيل 38.2%–50% من الطلعة\n🔍 عملات OKX بسيولة 1 مليون$+ طارت 15%+ في آخر 5 ساعات\n💡 تجربة لين الاثنين — راقب بس", "https://www.okx.com")
+        send("🪙 بدأت تجربة الكريبتو", "🔻 حط أوامرك (نازل للطلب) — ✅ ادخل الحين (ارتد بذيل)\n📍 طرف الذيل 38.2%–50% من الطلعة\n🔍 عملات OKX بسيولة 500 ألف$+ طارت 8%+ في آخر 5 ساعات\n💡 تجربة لين الاثنين — راقب بس", "https://www.okx.com")
     t_end = time.time() + RUN_SEC
     while time.time() < t_end:
         t0 = time.time()
