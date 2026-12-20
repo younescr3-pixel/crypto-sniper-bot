@@ -1,0 +1,47 @@
+name: Saudi Market Radar
+
+on:
+  schedule:
+    - cron: '0 7 * * 0-4'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: saudi
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 58
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install
+        run: pip install -q yfinance
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: saudi_state.json
+          key: saudi-state-${{ github.run_id }}
+          restore-keys: saudi-state-
+      - name: Run saudi radar
+        run: python tests/saudi_bot.py
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: saudi_state.json
+          key: saudi-state-${{ github.run_id }}
+      - name: Start next run (لين نهاية جلسة تداول)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          H=$(TZ=Asia/Riyadh date +%H%M); D=$(TZ=Asia/Riyadh date +%u)
+          if [ "$D" -le 4 ] || [ "$D" -eq 7 ]; then if [ "$H" -lt 1500 ]; then gh workflow run saudi.yml --ref main -R ${{ github.repository }} || true; fi; fi
