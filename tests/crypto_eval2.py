@@ -1,5 +1,7 @@
 """نفس التنبيهات بتعديلات: وقف أقرب / بيع نص عند الهدف 1"""
 import json, urllib.request, datetime as dt, time
+import json, urllib.request, datetime as dt, time
+A = json.load(open("tests/crypto_alerts.json"))
 def get(u): return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=20).read())
 def candles_since(sym, t0ms):
     rows = []; after = ""
