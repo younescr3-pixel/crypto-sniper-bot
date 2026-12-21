@@ -2174,15 +2174,15 @@ def check_demand(yf, state, sym, d1, now):
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
-    lim = min(hi - 0.5 * rng, p) * 1.005           # 🛒 طرف الذيل المتوقع: تصحيح 50% (+0.5% عشان ينفّذ)
-    sl = (hi - 0.618 * rng) * 0.98                  # الوقف تحت المنطقة
+    lim = min(hi - 0.45 * rng, p)                   # 🛒 إحصائية الذيل: نص الذيول ترتد عند ~45% من الطلعة
+    sl = (hi - 0.618 * rng) * 0.995                 # الوقف تحت 61.8% بشوي
     where = "داخل المنطقة الحين" if p <= z_hi else f"فوق المنطقة بـ {(p / z_hi - 1) * 100:.0f}%"
     title = (f"🟢🟢 {sym} قاع مزدوج على الطلب — حط أمرك | {fp(p)}" if second
              else f"🟢 {sym} يقرّب من الطلب — حط أمرك | {fp(p)}")
     send(title, "\n".join(trade_lines(
         f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) ورجع يصحح — {where}"
         + (" | 🔁 ارتد منها قبل ورجع" if second else ""),
-        (hi - 0.618 * rng, hi - 0.5 * rng), [(lim, "كامل")], sl, (t1, t2, t3)) + [
+        (hi - 0.5 * rng, hi - 0.382 * rng), [(lim, "كامل")], sl, (t1, t2, t3)) + [
         liq_line(dol, rv),
         "💡 لا تشتري بأمر سوق — حط الأمر المحدد الحين وانتظر الذيل",
         "", news_line(news),
@@ -2243,10 +2243,10 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
         rd[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time()}
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
-    sl = l3 * 0.97
+    sl = l3 * 0.995                                # إحصائية الذيل: الوقف تحت 61.8% بشوي
     send(f"🔻 {sym} نازل للطلب — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
         f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) والحين نازل {'شمعة' if k == 1 else ('شمعتين' if k == 2 else f'{k} شموع')} ({drop:.0f}%)",
-        (l3, l2), [(l2, "نص"), (l3, "نص")], sl, (t1, t2, t3)) + [
+        (l2, l1), [(l1, "نص"), (l2, "نص")], sl, (t1, t2, t3)) + [
         liq_line(dol, rv),
         "💡 حط الأمرين الحين — الذيل ينزل لهم وينفّذون لحالهم",
     ] + tail), click=chart(sym), priority=5, tags=["small_red_triangle_down"])
@@ -2562,15 +2562,15 @@ def check_supwick(yf, state, sym, d1, now):
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
-    o1, o2 = lvl * 1.005, lvl * 0.985
+    o1, o2 = min(lvl * 1.025, p * 0.99), lvl * 1.005   # إحصائية الذيل: غالباً يرتد قبل الدعم بـ 2%
     avg = (o1 + o2) / 2
-    stop = lvl * 0.96
+    stop = lvl * 0.97
     hi5 = float(dd["High"].astype(float).iloc[-5:].max())
     t1, t2 = avg * 1.06, avg * 1.12
     t3 = hi5 if hi5 > t2 * 1.03 else avg * 1.20
     send(f"🧱 {sym} نازل لدعم قوي — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
         f"🧱 الدعم {fp(lvl)} ({nm}) ارتد منه {touches} مرات — السهم فوقه بـ {(p / lvl - 1) * 100:.1f}% ونازل",
-        (o2, lvl), [(o1, "نص"), (o2, "نص")], stop, (t1, t2, t3)) + [
+        (o2, o1), [(o1, "نص"), (o2, "نص")], stop, (t1, t2, t3)) + [
         liq_line(dol, rv),
         "", news_line(news),
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
