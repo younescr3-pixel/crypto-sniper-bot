@@ -2706,7 +2706,7 @@ def check_ahmove(yf, state, sym, d1, now):
     return 1
 LAUNCH_MODE = True     # ⚡ شمعة انطلاق دقيقة (تجربة — طلب المستخدم): بعد هدوء، شمعة خضرا 5%+ تقفل قرب قمتها
 LAUNCH_MIN = 5.0
-LAUNCH_CAP = 10
+LAUNCH_CAP = 20
 def check_launch(yf, state, sym, d1, now):
     nny = now.astimezone(NY); m = nny.hour * 60 + nny.minute
     if nny.weekday() >= 5 or not (4 * 60 <= m < 20 * 60) or neg_today(state, sym):
@@ -2737,7 +2737,7 @@ def check_launch(yf, state, sym, d1, now):
     # لازم ينطلق من دعم أو من منطقة تجميع (طلب المستخدم)
     p20 = d1.iloc[max(0, len(d1) + i - 20):len(d1) + i]
     box_lo, box_hi = float(p20["Low"].min()), float(p20["High"].max())
-    box = len(p20) >= 15 and (box_hi / box_lo - 1) * 100 <= 4.0
+    box = len(p20) >= 12 and (box_hi / box_lo - 1) * 100 <= 6.0
     et = d1.index.tz_convert(NY); mm = et.hour * 60 + et.minute
     tdy = d1[(et.date == nny.date())].iloc[:-1 if i == -2 else None]
     refs = []
@@ -2746,7 +2746,7 @@ def check_launch(yf, state, sym, d1, now):
     regc = d1[(et.date <= nny.date()) & (mm >= 570) & (mm < 960) & (d1.index < bar.name)]
     if len(regc):
         refs.append((float(regc["Close"].iloc[-1]), "إغلاق السوق"))
-    sup = next(((v, n) for v, n in refs if v > 0 and v * 0.98 <= box_lo <= v * 1.02), None)
+    sup = next(((v, n) for v, n in refs if v > 0 and v * 0.95 <= box_lo <= v * 1.05), None)
     if not box and not sup:
         return 0
     base_txt = (f"🧱 انطلق من دعم {fp(sup[0])} ({sup[1]})" if sup else "") + \
