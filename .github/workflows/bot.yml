@@ -107,6 +107,9 @@ jobs:
           USH_MAX_RANGE = 3.5
           # ===== 🌆 قائمة الأفتر ماركت + 🌃 قائمة التداول الليلي (بيانات Alpaca متأخرة 15 دقيقة) =====
           EXT_LISTS = True
+          WATCH_AT = (3, 0)     # 👀 أسهم للمراقبة من الأفتر: 3:00 فجر نيويورك (11:00 الظهر الرياض) — طلب المستخدم
+          WATCH_MIN_UP = 10.0
+          WATCH_N = 8
           EXT_SEND_AH = False   # 🌆 قائمة الأفتر — موقفة (تبسيط) — 🏆 بس
           EXT_SEND_PM = False   # 📈 قائمة البريماركت — موقفة
           EXT_SEND_ON = False   # 🌃 قائمة الليل — موقفة
@@ -2945,6 +2948,30 @@ jobs:
                   rows.append((sc, sym, r, why))
               rows.sort(key=lambda x: x[0], reverse=True)
               return rows[:3], len(pm)
+          def send_watch(rows, pd_):
+              """👀 أسهم طارت في الأفتر — للمراقبة: طرف الذيل المتوقع + الدخول + الوقف + الأهداف"""
+              rows = [x for x in rows if x["chg"] <= 300 and not (len(x["sym"]) == 5 and x["sym"].endswith("W"))]  # نتجاهل الدمج العكسي والوارنت
+              rows = sorted(rows, key=lambda x: -x["dol"])[:WATCH_N]
+              rows = sorted(rows, key=lambda x: -x["chg"])
+              if not rows:
+                  send("👀 أسهم للمراقبة — ما فيه شي طار في الأفتر", f"ما فيه سهم تحت {fp(MAX_PRICE)} طلع {WATCH_MIN_UP:.0f}%+ في أفتر {pd_} بسيولة كافية", priority=3, tags=["eyes"])
+                  return
+              L = [f"🌆 طارت في أفتر ماركت {pd_} — راقبها في البريماركت", ""]
+              for i, x in enumerate(rows, 1):
+                  pc, hi, last = x["pc"], x["hi"], x["last"]
+                  rng = hi - pc
+                  z38, z50, z618 = hi - .382 * rng, hi - .5 * rng, hi - .618 * rng
+                  stop = max(z618 * .995, z38 * (1 - MAX_STOP / 100))
+                  t1, t2, t3 = hi - .236 * rng, hi, hi + .272 * rng
+                  pc_ = lambda v: f"{(v / z38 - 1) * 100:+.0f}%"
+                  where = "فوق المنطقة — انتظر" if last > z38 * 1.02 else ("📍 داخل المنطقة" if last >= z50 * .99 else "⚠️ نزل تحت المنطقة")
+                  L += [f"{i}. {x['sym']} +{x['chg']:.0f}% — آخر سعر {fp(last)} (إغلاق {fp(pc)} | أعلى {fp(hi)}) | سيولة {x['dol'] / 1e3:,.0f} ألف$",
+                        f"   📍 طرف الذيل: {fp(z50)} – {fp(z38)} | {where}",
+                        f"   🛒 الدخول: {fp(z38)}  🛑 الوقف: {fp(stop)} ({pc_(stop)})",
+                        f"   🎯 {fp(t1)} ({pc_(t1)}) | {fp(t2)} ({pc_(t2)}) | {fp(t3)} ({pc_(t3)})", ""]
+              L += ["💡 لا تطارد — حط أمرك المحدد عند الدخول وانتظر الذيل", "⚠️ طلعات الأفتر كثير ترجع — التزم بالوقف",
+                    f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض"]
+              send(f"👀 أسهم للمراقبة اليوم ({len(rows)}) — طارت في الأفتر", "\n".join(L), click=chart(rows[0]["sym"]), priority=4, tags=["eyes"])
           def ext_movers_any(syms, start, end, feed, ref_close, min_up, min_dollars):
               rows = []
               for k in range(0, len(syms), 100):
@@ -3221,6 +3248,17 @@ jobs:
                           log(f"🏆 أفضل 3: {[x[1] for x in rows]} من {n_pm}")
                           send_top3(yf, rows, n_pm)
                           ex["top3"] = str(today)                  # نعلّم بعد الإرسال (عشان إعادة التشغيل ما تضيّعه)
+                          save()
+                      # 👀 أسهم للمراقبة (طارت في أفتر آخر يوم تداول) — 11:00 الظهر الرياض
+                      if now.weekday() < 5 and WATCH_AT <= (now.hour, now.minute) < (9, 0) and ex.get("watch") != str(today):
+                          pd_ = today - timedelta(days=3 if today.weekday() == 0 else 1)
+                          syms = uni()
+                          ref = regular_closes(syms, pd_)
+                          rows = ext_movers_any(syms, datetime(pd_.year, pd_.month, pd_.day, 16, 0, tzinfo=NY),
+                                                datetime(pd_.year, pd_.month, pd_.day, 20, 0, tzinfo=NY), "sip", ref, WATCH_MIN_UP, EX_AH_DOLLARS)
+                          ex["watch"] = str(today)
+                          log(f"👀 للمراقبة: {len(rows)} سهم")
+                          send_watch(rows, pd_)
                           save()
                       # 🌆 الأفتر ماركت لليوم (أيام التداول)
                       if now.weekday() < 5 and EX_AH_AT <= (now.hour, now.minute) < (9, 0) and ex.get("ah") != str(today):
