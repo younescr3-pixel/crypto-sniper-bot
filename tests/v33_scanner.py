@@ -2600,7 +2600,7 @@ def check_supwick(yf, state, sym, d1, now):
     cands = [(float(lows.iloc[-5:].min()), "قاع آخر 5 أيام"), (float(lows.iloc[-1]), "قاع أمس")]
     best = None
     for lvl, nm in cands:
-        if lvl <= 0 or not (lvl * 1.015 <= p <= lvl * 1.05) or t_low < lvl * 0.97:
+        if lvl <= 0 or not (lvl * 1.015 <= p <= lvl * 1.07) or t_low < lvl * 0.97:
             continue                               # لازم فوق الدعم بـ 1.5%-5% وما انكسر اليوم
         touches = int(((lows >= lvl * 0.98) & (lows <= lvl * 1.02)).sum())
         if touches >= SW_MIN_TOUCH and (best is None or touches > best[2]):
@@ -2618,7 +2618,7 @@ def check_supwick(yf, state, sym, d1, now):
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
-    o1, o2 = min(lvl * 1.025, p * 0.99), lvl * 1.005   # إحصائية الذيل: غالباً يرتد قبل الدعم بـ 2%
+    o1, o2 = min(lvl * 1.035, p * 0.99), lvl * 1.005   # إحصائية 22/12: الذيل يرتد قبل الدعم بـ ~3.8%
     avg = (o1 + o2) / 2
     stop = max(lvl * 0.97, o1 * (1 - MAX_STOP / 100))
     hi5 = float(dd["High"].astype(float).iloc[-5:].max())
