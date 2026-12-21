@@ -2281,8 +2281,13 @@ def check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, 
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     sl = l * 0.99
+    order = z_hi                                   # أمر 🔻 عند 38.2%
+    if l > order:
+        oline = f"⚠️ ارتد فوق أمرك المتوقع ({fp(order)}) بـ {(l / order - 1) * 100:.1f}% — أمرك ما راح يتنفذ: ألغه وادخل الحين"
+    else:
+        oline = f"✅ الذيل وصل أمرك المتوقع ({fp(order)}) — لو حاطه فأنت داخل، لا تدخل مرة ثانية"
     send(f"✅ {sym} ارتد بذيل — ادخل الحين | {fp(c)}", "\n".join(trade_lines(
-        f"🕯️ نزل بذيل لين {fp(l)} (منطقة الطلب {fp(z_lo)} – {fp(z_hi)}) ورجع قفل {fp(c)}",
+        f"🕯️ نزل بذيل لين {fp(l)} (منطقة الطلب {fp(z_lo)} – {fp(z_hi)}) ورجع قفل {fp(c)}\n{oline}",
         None, [(c, "الحين")], sl, (t1, t2, t3)) + [
         liq_line(dol, rv),
     ] + tail), click=chart(sym), priority=5, tags=["white_check_mark"])
