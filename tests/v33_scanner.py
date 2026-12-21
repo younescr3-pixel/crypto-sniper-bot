@@ -65,6 +65,9 @@ USH_CONS_BARS = 8
 USH_MAX_RANGE = 3.5
 # ===== 🌆 قائمة الأفتر ماركت + 🌃 قائمة التداول الليلي (بيانات Alpaca متأخرة 15 دقيقة) =====
 EXT_LISTS = True
+EXT_SEND_AH = False   # 🌆 قائمة الأفتر — موقفة (تبسيط) — 🏆 بس
+EXT_SEND_PM = False   # 📈 قائمة البريماركت — موقفة
+EXT_SEND_ON = False   # 🌃 قائمة الليل — موقفة
 EX_MIN_UP = 15.0          # طلع 15% أو أكثر عن إغلاق الجلسة الرسمية
 EX_AH_DOLLARS = 50_000    # سيولة الأفتر ماركت ≥ 50 ألف $
 EX_ON_DOLLARS = 20_000    # سيولة الليل ≥ 20 ألف $ (الليل أخف)
@@ -528,7 +531,7 @@ def news_levels(yf, sym):
             zl = f"🟢 منطقة الطلب (قاع اليوم): {fp(w2)} - {fp(w1)}"
         else:
             w1, w2 = hi - rng * 0.382, hi - rng * 0.5     # إحصائية الذيل 38.2%–50%
-            stop = (hi - rng * 0.618) * 0.995
+            stop = max((hi - rng * 0.618) * 0.995, w1 * (1 - MAX_STOP / 100))
             t1, t2, t3 = hi, hi + rng * 0.272, hi + rng * 0.618
             zl = f"🟢 منطقة الطلب: {fp(hi - rng * 0.618)} - {fp(hi - rng * 0.382)} (طلعة اليوم {fp(lo_b)} ← {fp(hi)})"
         avg = w1                                    # دخول واحد عند الأمر الأول
@@ -592,6 +595,11 @@ def news_loop(yf, state, stop_at):
             imp = news_impact(title, nss)
             if not imp:
                 continue                               # خبر ما يحرّك السهم — ما نرسله
+            if imp[0] == "🔴" and NEG_BLOCK:
+                with _lock:
+                    state.setdefault("neg", {})[sym] = str(datetime.now(NY).date())
+                log(f"📰🔴 {sym} خبر سلبي ({imp[1]}) — منعنا تنبيهات الدخول عليه اليوم")
+                continue
             find_exchange(yf, sym)
             lines = [
                 f"{imp[0]} {imp[1]}",
@@ -2105,6 +2113,10 @@ def check_gen(yf, state, sym, d1, now):
     return 1
 DEM_MODE = True      # 🟢 سهم طار اليوم ورجع لمنطقة الطلب (تصحيح 50%-61.8% من حركة اليوم)
 DEM_MIN_RUN = 15.0
+WICK_MODE = False    # ✅ ارتد بذيل — موقف (تبسيط: ضرب الوقف 14 من 19 يوم 21/12)
+GREEN_MODE = False   # 🟢 و🟢🟢 — موقفة (نفس أسهم 🔻 ونجحت 18%)
+MAX_STOP = 7.0       # الوقف بالكثير 7% تحت الدخول
+NEG_BLOCK = True     # 📰🔴 خبر سلبي: ما نرسله، بس نمنع تنبيهات الدخول على السهم طول اليوم
 DEM_ONLY_GREEN = False  # خطة الأسبوع: ✅ 🔻 🧱 + 🟢 🟢🟢 (وقت السوق بس)
 DEM_MIN_BARS = 45    # لازم السهم فيه صفقات في 60 دقيقة اليوم على الأقل
 DEM_MAX = 2          # تنبيهين بالكثير لكل سهم باليوم (الثاني بعد ارتداد واضح)   # طار 20%+ عن إغلاق أمس
@@ -2155,7 +2167,7 @@ def check_demand(yf, state, sym, d1, now):
         return 0                                   # والحين فيه تداول حقيقي (مو شموع ميتة)
     t1, t2, t3 = hi - 0.236 * rng, hi, hi + 0.272 * rng
     tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
-    n = 0 if DEM_ONLY_GREEN else check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
+    n = 0 if (DEM_ONLY_GREEN or not WICK_MODE or neg_today(state, sym)) else check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
     n += check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t)
     if zone_done:
         return n
@@ -2163,7 +2175,7 @@ def check_demand(yf, state, sym, d1, now):
     if not (z_lo * 0.97 <= p <= z_hi * 1.06):
         return n
     second = bool(rec)
-    if not (570 <= nny.hour * 60 + nny.minute < 960):
+    if not GREEN_MODE or neg_today(state, sym) or not (570 <= nny.hour * 60 + nny.minute < 960):
         return n                                   # 🟢 و🟢🟢 وقت السوق الرسمي بس (البريماركت خسران — تحليل الأسبوع)
     if second:                                     # الرجوع الثاني: لازم يكون ارتد من المنطقة بوضوح قبل
         since = tday[tday.index >= pd.Timestamp(rec["t"], unit="s", tz="UTC")]
@@ -2211,8 +2223,12 @@ def trade_lines(story, wick, orders, stop, tg):
 RED3_N = 3            # 🔻 3 شموع 3د حمراء متتالية بعد الطلعة، رايحة لمنطقة الطلب
 RED3_MAX = 2
 RED_FAST_DROP = 4.0   # أو شمعة/شمعتين حمراء نزلت 4%+
+def neg_today(state, sym):
+    return NEG_BLOCK and state.get("neg", {}).get(sym) == str(datetime.now(NY).date())
 def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t):
     """🔻 الطلعة خلصت ونزلت 3 شموع حمراء رايحة للطلب — حط أوامرك المحددة الحين (قبل الذيل)"""
+    if neg_today(state, sym):
+        return 0
     _, b = to_bars(tday[tday.index >= hi_t])
     i = -1 if b.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
     if len(b) < RED3_N + (1 if i == -2 else 0):
@@ -2243,7 +2259,7 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
         rd[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time()}
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
-    sl = l3 * 0.995                                # إحصائية الذيل: الوقف تحت 61.8% بشوي
+    sl = max(l3 * 0.995, l1 * (1 - MAX_STOP / 100))  # تحت 61.8% بشوي — وبالكثير 7%
     send(f"🔻 {sym} نازل للطلب — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
         f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) والحين نازل {'شمعة' if k == 1 else ('شمعتين' if k == 2 else f'{k} شموع')} ({drop:.0f}%)",
         (l2, l1), [(l1, "كامل")], sl, (t1, t2, t3)) + [
@@ -2519,7 +2535,7 @@ SW_DAY_CAP = 15
 def check_supwick(yf, state, sym, d1, now):
     nny = now.astimezone(NY)
     m = nny.hour * 60 + nny.minute
-    if nny.weekday() >= 5 or not (4 * 60 <= m < 20 * 60):
+    if nny.weekday() >= 5 or not (4 * 60 <= m < 20 * 60) or neg_today(state, sym):
         return 0
     sw = state["hunter"].setdefault("supw", {})
     if sw.get(sym) == str(nny.date()):
@@ -2569,7 +2585,7 @@ def check_supwick(yf, state, sym, d1, now):
     news = latest_news(yf, sym)
     o1, o2 = min(lvl * 1.025, p * 0.99), lvl * 1.005   # إحصائية الذيل: غالباً يرتد قبل الدعم بـ 2%
     avg = (o1 + o2) / 2
-    stop = lvl * 0.97
+    stop = max(lvl * 0.97, o1 * (1 - MAX_STOP / 100))
     hi5 = float(dd["High"].astype(float).iloc[-5:].max())
     t1, t2 = avg * 1.06, avg * 1.12
     t3 = hi5 if hi5 > t2 * 1.03 else avg * 1.20
@@ -3173,7 +3189,8 @@ def ext_lists_loop(yf, state, stop_at, save):
                                   datetime(pd_.year, pd_.month, pd_.day, 20, 0, tzinfo=NY), "sip", ref, EX_AH_DOLLARS)
                 ex["ah"] = str(today)
                 log(f"🌆 أفتر ماركت: {len(rows)} سهم")
-                send_ext_list("ah", rows, state)
+                if EXT_SEND_AH:
+                    send_ext_list("ah", rows, state)
                 save()
             # 📈 الأكثر ارتفاعاً في البريماركت قبل الافتتاح
             if now.weekday() < 5 and EX_PM_AT <= (now.hour, now.minute) < (9, 30) and ex.get("pm") != str(today):
@@ -3184,7 +3201,8 @@ def ext_lists_loop(yf, state, stop_at, save):
                                   datetime.now(timezone.utc) - timedelta(minutes=16), "sip", ref, EX_AH_DOLLARS)
                 ex["pm"] = str(today)
                 log(f"📈 البريماركت: {len(rows)} سهم")
-                send_ext_list("pm", rows, state)
+                if EXT_SEND_PM:
+                    send_ext_list("pm", rows, state)
                 save()
             # 🌃 الليل: من 8 مساءً آخر يوم تداول إلى 4 فجر اليوم
             if now.weekday() < 5 and (now.hour, now.minute) >= EX_ON_AT and now.hour < 9 and ex.get("on") != str(today):
@@ -3195,7 +3213,8 @@ def ext_lists_loop(yf, state, stop_at, save):
                                   datetime(today.year, today.month, today.day, 4, 0, tzinfo=NY), "boats", ref, EX_ON_DOLLARS)
                 ex["on"] = str(today)
                 log(f"🌃 الليل: {len(rows)} سهم")
-                send_ext_list("on", rows, state)
+                if EXT_SEND_ON:
+                    send_ext_list("on", rows, state)
                 save()
         except Exception as e:
             log(f"ext lists error: {e}")
