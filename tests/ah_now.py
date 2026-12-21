@@ -21,3 +21,8 @@ for k in range(0, len(syms), 250):
         rows.append((s, rc, last, (last / rc - 1) * 100, (hi / rc - 1) * 100, len(ah)))
 df = pd.DataFrame(rows, columns=["sym", "close", "now", "chg", "hi_chg", "bars"]).sort_values("chg", ascending=False)
 print(df[df.chg >= 5].head(25).round(3).to_string(index=False))
+print("\nZONES")
+for _, r in df[(df.hi_chg >= 10) & (df.bars >= 15)].head(15).iterrows():
+    pc = r["close"]; hi = pc * (1 + r["hi_chg"] / 100); rng = hi - pc; z38 = hi - .382 * rng; z50 = hi - .5 * rng; z618 = hi - .618 * rng; p = r["now"]
+    st = "فوق المنطقة" if p > z38 * 1.01 else ("داخل طرف الذيل" if p >= z50 * .99 else ("بين 50 و61.8" if p >= z618 else "كسر المنطقة"))
+    print(f"Z {r['sym']:6} close {pc:.4g} hi {hi:.4g} now {p:.4g} | entry {z38:.4g} cheap {z50:.4g} | {st}")
