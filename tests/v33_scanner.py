@@ -527,21 +527,21 @@ def news_levels(yf, sym):
             t1, t2, t3 = hi, hi * 1.08, hi * 1.15
             zl = f"🟢 منطقة الطلب (قاع اليوم): {fp(w2)} - {fp(w1)}"
         else:
-            w1, w2 = hi - rng * 0.5, hi - rng * 0.618
-            stop = hi - rng * 0.786
+            w1, w2 = hi - rng * 0.382, hi - rng * 0.5     # إحصائية الذيل 38.2%–50%
+            stop = (hi - rng * 0.618) * 0.995
             t1, t2, t3 = hi, hi + rng * 0.272, hi + rng * 0.618
             zl = f"🟢 منطقة الطلب: {fp(hi - rng * 0.618)} - {fp(hi - rng * 0.382)} (طلعة اليوم {fp(lo_b)} ← {fp(hi)})"
-        avg = (w1 + w2) / 2
+        avg = w1                                    # دخول واحد عند الأمر الأول
         pct = lambda x: f"{(x / avg - 1) * 100:+.0f}%"
         return [
             "",
             f"💵 السعر الحين {fp(p)} | قمة اليوم {fp(hi)}",
             zl,
             f"📍 طرف الذيل المتوقع: {fp(w2)} - {fp(w1)}",
-            f"🛒 أوامر محددة (Limit): 1️⃣ {fp(w1)} (نص)  2️⃣ {fp(w2)} (نص) ← طرف الذيل",
+            f"🛒 الدخول: أمر محدد (Limit) {fp(w1)}",
             f"🛑 الوقف: {fp(stop)} ({(stop / avg - 1) * 100:.0f}%)",
             f"🎯 الأهداف: {fp(t1)} ({pct(t1)}) | {fp(t2)} ({pct(t2)}) | {fp(t3)} ({pct(t3)})",
-            "💡 لا تطارده لو طار مع الخبر — حط أوامرك تحت وانتظر الذيل",
+            "💡 لا تطارده لو طار مع الخبر — حط أمرك تحت وانتظر الذيل",
         ]
     except Exception as e:
         log(f"news_levels {sym}: {e}")
@@ -2174,7 +2174,7 @@ def check_demand(yf, state, sym, d1, now):
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     news = latest_news(yf, sym)
-    lim = min(hi - 0.45 * rng, p)                   # 🛒 إحصائية الذيل: نص الذيول ترتد عند ~45% من الطلعة
+    lim = min(hi - 0.382 * rng, p)                  # 🛒 إحصائية الذيل: الأمر عند 38.2% يتنفذ 66% ويرتد أغلبه
     sl = (hi - 0.618 * rng) * 0.995                 # الوقف تحت 61.8% بشوي
     where = "داخل المنطقة الحين" if p <= z_hi else f"فوق المنطقة بـ {(p / z_hi - 1) * 100:.0f}%"
     title = (f"🟢🟢 {sym} قاع مزدوج على الطلب — حط أمرك | {fp(p)}" if second
@@ -2246,9 +2246,9 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
     sl = l3 * 0.995                                # إحصائية الذيل: الوقف تحت 61.8% بشوي
     send(f"🔻 {sym} نازل للطلب — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
         f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) والحين نازل {'شمعة' if k == 1 else ('شمعتين' if k == 2 else f'{k} شموع')} ({drop:.0f}%)",
-        (l2, l1), [(l1, "نص"), (l2, "نص")], sl, (t1, t2, t3)) + [
+        (l2, l1), [(l1, "كامل")], sl, (t1, t2, t3)) + [
         liq_line(dol, rv),
-        "💡 حط الأمرين الحين — الذيل ينزل لهم وينفّذون لحالهم",
+        "💡 حط الأمر الحين — الذيل ينزل له وينفّذ لحاله",
     ] + tail), click=chart(sym), priority=5, tags=["small_red_triangle_down"])
     return 1
 WICK_MAX = 2          # ✅ تنبيه ذيل الارتداد: مرتين بالكثير لكل سهم باليوم
@@ -2570,7 +2570,7 @@ def check_supwick(yf, state, sym, d1, now):
     t3 = hi5 if hi5 > t2 * 1.03 else avg * 1.20
     send(f"🧱 {sym} نازل لدعم قوي — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
         f"🧱 الدعم {fp(lvl)} ({nm}) ارتد منه {touches} مرات — السهم فوقه بـ {(p / lvl - 1) * 100:.1f}% ونازل",
-        (o2, o1), [(o1, "نص"), (o2, "نص")], stop, (t1, t2, t3)) + [
+        (o2, o1), [(o1, "كامل")], stop, (t1, t2, t3)) + [
         liq_line(dol, rv),
         "", news_line(news),
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}",
