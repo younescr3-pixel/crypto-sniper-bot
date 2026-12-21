@@ -235,7 +235,7 @@ def send(title, message, click=None, priority=4, tags=None, actions=None):
     if actions:                                    # أزرار ntfy (3 بالكثير) — كل زر يفتح شارت سهم
         payload["actions"] = [{"action": "view", "label": lb, "url": u, "clear": False} for lb, u in actions[:3]]
     log_alert(title, message)
-    if title[:1] in "🔻🟢✅🧱📰":
+    if title[:1] in "🔻🟢✅🧱📰🛒":
         log("ALERTBODY " + title + " ¦ " + message.replace("\n", " ¦ "))
     req = urllib.request.Request("https://ntfy.sh", data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
@@ -539,6 +539,8 @@ def news_levels(yf, sym):
             zl = f"🟢 منطقة الطلب: {fp(hi - rng * 0.618)} - {fp(hi - rng * 0.382)} (طلعة اليوم {fp(lo_b)} ← {fp(hi)})"
         avg = w1                                    # دخول واحد عند الأمر الأول
         pct = lambda x: f"{(x / avg - 1) * 100:+.0f}%"
+        if COMPACT:
+            return {"entry": w1, "cheap": max(w2, w1 * 0.96), "stop": stop, "tg": (t1, t2, t3)}
         return [
             "",
             f"💵 السعر الحين {fp(p)} | قمة اليوم {fp(hi)}",
@@ -604,6 +606,17 @@ def news_loop(yf, state, stop_at):
                 log(f"📰🔴 {sym} خبر سلبي ({imp[1]}) — منعنا تنبيهات الدخول عليه اليوم")
                 continue
             find_exchange(yf, sym)
+            if COMPACT:
+                lv = news_levels(yf, sym)
+                head = to_arabic(title)
+                head = head if len(head) <= 90 else head[:88] + "…"
+                if isinstance(lv, dict):
+                    t_, b_ = compact(sym, f"خبر: {imp[1]}", lv["entry"], lv["cheap"], lv["stop"], lv["tg"], f"📰 {head}")
+                else:
+                    t_, b_ = f"📰 {sym} خبر: {imp[1]}", f"📰 {head}\n{datetime.now(RIYADH).strftime('%H:%M')}"
+                send(t_, b_, click=chart(sym), priority=4, tags=["newspaper"])
+                sent += 1
+                continue
             lines = [
                 f"{imp[0]} {imp[1]}",
                 f"📰 {to_arabic(title)}",
@@ -2204,6 +2217,21 @@ def check_demand(yf, state, sym, d1, now):
     ] + tail), click=chart(sym), priority=4, tags=["green_circle"])
     return n + 1
 SEP = "━━━━━━━━━━━━"
+COMPACT = True   # 🛒 شكل مختصر موحّد (طلب المستخدم): دخول + أرخص + وقف + أهداف + طريقة البيع + السبب
+def compact(sym, why, entry, cheap, stop, tg, extra=None):
+    """يرجع (العنوان، النص) — نفس الشكل لكل تنبيهات الدخول"""
+    nny = datetime.now(NY); m = nny.hour * 60 + nny.minute
+    regular = 570 <= m < 960
+    pc_ = lambda x: f"{(x / entry - 1) * 100:+.0f}%"
+    title = f"🛒 {sym} | ادخل {fp(entry)} | وقف {fp(stop)}"
+    body = [f"🛒 ادخل {fp(entry)}" + (f" | أرخص {fp(cheap)}" if cheap and cheap < entry * 0.995 else ""),
+            f"🛑 وقف {fp(stop)} ({pc_(stop)})",
+            f"🎯 {fp(tg[0])} ({pc_(tg[0])}) | {fp(tg[1])} ({pc_(tg[1])}) | {fp(tg[2])} ({pc_(tg[2])})",
+            "💰 بيع ثلث عند كل هدف" if regular else "💰 بيع نص عند 🎯1 ونص عند 🎯2 (رسوم خارج السوق)",
+            f"{why} • {datetime.now(RIYADH).strftime('%H:%M')}"]
+    if extra:
+        body.append(extra)
+    return title, "\n".join(body)
 def trade_lines(story, wick, orders, stop, tg):
     """📋 شكل موحّد لكل تنبيهات الدخول (طلب المستخدم: مرتب وما يلخبط)
     orders = [(سعر, "نص"/"ثلث"/"كامل")] — tg = (هدف1, هدف2, هدف3)"""
@@ -2263,6 +2291,10 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     sl = max(l3 * 0.995, l1 * (1 - MAX_STOP / 100))  # تحت 61.8% بشوي — وبالكثير 7%
+    if COMPACT:
+        title, body = compact(sym, f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3))
+        send(title, body, click=chart(sym), priority=5, tags=["shopping_cart"])
+        return 1
     send(f"🔻 {sym} نازل للطلب — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
         f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) والحين نازل {'شمعة' if k == 1 else ('شمعتين' if k == 2 else f'{k} شموع')} ({drop:.0f}%)",
         (l2, l1), [(l1, "كامل")], sl, (t1, t2, t3)) + [
@@ -2592,6 +2624,10 @@ def check_supwick(yf, state, sym, d1, now):
     hi5 = float(dd["High"].astype(float).iloc[-5:].max())
     t1, t2 = avg * 1.06, avg * 1.12
     t3 = hi5 if hi5 > t2 * 1.03 else avg * 1.20
+    if COMPACT:
+        title, body = compact(sym, f"دعم {fp(lvl)} (ارتد منه {touches} مرات)", o1, o2, stop, (t1, t2, t3))
+        send(title, body, click=chart(sym), priority=4, tags=["shopping_cart"])
+        return 1
     send(f"🧱 {sym} نازل لدعم قوي — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
         f"🧱 الدعم {fp(lvl)} ({nm}) ارتد منه {touches} مرات — السهم فوقه بـ {(p / lvl - 1) * 100:.1f}% ونازل",
         (o2, o1), [(o1, "كامل")], stop, (t1, t2, t3)) + [
