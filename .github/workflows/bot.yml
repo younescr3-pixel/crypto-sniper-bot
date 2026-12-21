@@ -2776,14 +2776,31 @@ jobs:
               pr = ((prior["High"] - prior["Low"]) / prior["Close"]).mean() * 100
               if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
                   return 0                                    # قبلها هدوء (مو وسط فوضى)
+              # لازم ينطلق من دعم أو من منطقة تجميع (طلب المستخدم)
+              p20 = d1.iloc[max(0, len(d1) + i - 20):len(d1) + i]
+              box_lo, box_hi = float(p20["Low"].min()), float(p20["High"].max())
+              box = len(p20) >= 15 and (box_hi / box_lo - 1) * 100 <= 4.0
+              et = d1.index.tz_convert(NY); mm = et.hour * 60 + et.minute
+              tdy = d1[(et.date == nny.date())].iloc[:-1 if i == -2 else None]
+              refs = []
+              if len(tdy) > 20:
+                  refs.append((float(tdy["Low"].iloc[:-1].min()), "قاع اليوم"))
+              regc = d1[(et.date <= nny.date()) & (mm >= 570) & (mm < 960) & (d1.index < bar.name)]
+              if len(regc):
+                  refs.append((float(regc["Close"].iloc[-1]), "إغلاق السوق"))
+              sup = next(((v, n) for v, n in refs if v > 0 and v * 0.98 <= box_lo <= v * 1.02), None)
+              if not box and not sup:
+                  return 0
+              base_txt = (f"🧱 انطلق من دعم {fp(sup[0])} ({sup[1]})" if sup else "") + \
+                         ((" | " if sup else "") + f"📦 بعد تجميع {len(p20)} دقيقة ({fp(box_lo)}–{fp(box_hi)})" if box else "")
               with _lock:
                   st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
                   state["watch"][sym] = time.time()
               hgt = c - o
               stop = max((o + c) / 2 * 0.995, c * (1 - MAX_STOP / 100))
               tg = (c + hgt, c + 2 * hgt, c + 3 * hgt)
-              title, body_txt = compact(sym, f"⚡ انطلاق +{body:.0f}% في دقيقة بعد هدوء", c, None, stop, tg,
-                                        "⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1")
+              title, body_txt = compact(sym, f"⚡ انطلاق +{body:.0f}% في دقيقة", c, None, stop, tg,
+                                        base_txt + "\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1")
               send("⚡" + title[1:], body_txt, click=chart(sym), priority=5, tags=["zap"])
               return 1
           def low_5d_daily(yf, sym):
