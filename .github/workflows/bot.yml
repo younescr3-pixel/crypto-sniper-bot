@@ -277,7 +277,7 @@ jobs:
               if actions:                                    # أزرار ntfy (3 بالكثير) — كل زر يفتح شارت سهم
                   payload["actions"] = [{"action": "view", "label": lb, "url": u, "clear": False} for lb, u in actions[:3]]
               log_alert(title, message)
-              if title[:1] in "🔻🟢✅🧱📰🛒":
+              if title[:1] in "🔻🟢✅🧱📰🛒⚡":
                   log("ALERTBODY " + title + " ¦ " + message.replace("\n", " ¦ "))
               req = urllib.request.Request("https://ntfy.sh", data=json.dumps(payload).encode("utf-8"),
                                            headers={"Content-Type": "application/json"})
@@ -2744,6 +2744,46 @@ jobs:
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — أفتر ماركت",
               ]), click=chart(sym), priority=4, tags=["city_sunset"])
               return 1
+          LAUNCH_MODE = True     # ⚡ شمعة انطلاق دقيقة (تجربة — طلب المستخدم): بعد هدوء، شمعة خضرا 5%+ تقفل قرب قمتها
+          LAUNCH_MIN = 5.0
+          LAUNCH_CAP = 10
+          def check_launch(yf, state, sym, d1, now):
+              nny = now.astimezone(NY); m = nny.hour * 60 + nny.minute
+              if nny.weekday() >= 5 or not (4 * 60 <= m < 20 * 60) or neg_today(state, sym):
+                  return 0
+              st = state["hunter"].setdefault("launch", {}); day = str(nny.date())
+              if st.get(sym) == day:
+                  return 0
+              cnt = st.get("_cnt") if (st.get("_cnt") or {}).get("day") == day else {"day": day, "n": 0}
+              if cnt["n"] >= LAUNCH_CAP:
+                  return 0
+              d1 = d1.dropna(subset=["Close"])
+              if len(d1) < 15:
+                  return 0
+              last_t = d1.index[-1].to_pydatetime()
+              if now - last_t > timedelta(minutes=4):
+                  return 0
+              i = -2 if now - last_t < timedelta(seconds=60) else -1      # آخر شمعة مقفلة
+              bar = d1.iloc[i]; prior = d1.iloc[i - 10:i]
+              o, h, l, c = (float(bar[x]) for x in ("Open", "High", "Low", "Close"))
+              if o <= 0 or c < MIN_PRICE or c > MAX_PRICE or len(prior) < 8:
+                  return 0
+              body = (c / o - 1) * 100
+              if body < LAUNCH_MIN or (h - c) > 0.25 * (h - l):
+                  return 0                                    # لازم 5%+ وتقفل قرب قمتها
+              pr = ((prior["High"] - prior["Low"]) / prior["Close"]).mean() * 100
+              if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
+                  return 0                                    # قبلها هدوء (مو وسط فوضى)
+              with _lock:
+                  st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
+                  state["watch"][sym] = time.time()
+              hgt = c - o
+              stop = max((o + c) / 2 * 0.995, c * (1 - MAX_STOP / 100))
+              tg = (c + hgt, c + 2 * hgt, c + 3 * hgt)
+              title, body_txt = compact(sym, f"⚡ انطلاق +{body:.0f}% في دقيقة بعد هدوء", c, None, stop, tg,
+                                        "⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1")
+              send("⚡" + title[1:], body_txt, click=chart(sym), priority=5, tags=["zap"])
+              return 1
           def low_5d_daily(yf, sym):
               long_base_days(yf, sym, 1.0)
               d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
@@ -3394,6 +3434,7 @@ jobs:
                          (check_demand(yf, state, sym, d1, now) if DEM_MODE else 0) + \
                          (check_support(yf, state, sym, d1, now) if SUP_MODE else 0) + \
                          (check_supwick(yf, state, sym, d1, now) if SW_MODE else 0) + \
+                         (check_launch(yf, state, sym, d1, now) if LAUNCH_MODE else 0) + \
                          (check_ahmove(yf, state, sym, d1, now) if AHM_MODE else 0) + \
                          (check_dropend(yf, state, sym, d1, now) if END_MODE else 0) + \
                          (check_liq(yf, state, sym, d1, now) if LIQ_MODE else 0)
