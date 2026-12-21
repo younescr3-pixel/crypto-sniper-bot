@@ -8,7 +8,7 @@ on:
 jobs:
   sample:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,3 +16,6 @@ jobs:
           python-version: '3.11'
       - run: pip install -q yfinance pandas numpy
       - run: python tests/${{ github.event.inputs.script || 'sample_alerts.py' }}
+        env:
+          ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
