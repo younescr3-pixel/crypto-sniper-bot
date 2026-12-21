@@ -611,7 +611,9 @@ def news_loop(yf, state, stop_at):
                 head = to_arabic(title)
                 head = head if len(head) <= 90 else head[:88] + "…"
                 if isinstance(lv, dict):
-                    t_, b_ = compact(sym, f"خبر: {imp[1]}", lv["entry"], lv["cheap"], lv["stop"], lv["tg"], f"📰 {head}")
+                    _, b_ = compact(sym, f"خبر: {imp[1]}", lv["entry"], lv["cheap"], lv["stop"], lv["tg"])
+                    t_ = f"📰 {sym} — {imp[1]} | ادخل {fp(lv['entry'])}"
+                    b_ = f"📰 {head}\n" + b_                 # الخبر أول شي (طلب المستخدم)
                 else:
                     t_, b_ = f"📰 {sym} خبر: {imp[1]}", f"📰 {head}\n{datetime.now(RIYADH).strftime('%H:%M')}"
                 send(t_, b_, click=chart(sym), priority=4, tags=["newspaper"])
