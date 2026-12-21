@@ -2268,7 +2268,7 @@ jobs:
               title = f"🛒 {sym} | ادخل {fp(entry)} | وقف {fp(stop)}"
               body = [f"🛒 ادخل {fp(entry)}" + (f" | أرخص {fp(cheap)}" if cheap and cheap < entry * 0.995 else ""),
                       f"🛑 وقف {fp(stop)} ({pc_(stop)})",
-                      f"🎯 {fp(tg[0])} ({pc_(tg[0])}) | {fp(tg[1])} ({pc_(tg[1])}) | {fp(tg[2])} ({pc_(tg[2])})",
+                      f"🎯 {fp(tg[0])} | {fp(tg[1])} | {fp(tg[2])}",
                       "💰 بيع ثلث عند كل هدف" if regular else "💰 بيع نص عند 🎯1 ونص عند 🎯2 (رسوم خارج السوق)",
                       f"{why} • {datetime.now(RIYADH).strftime('%H:%M')}"]
               if extra:
