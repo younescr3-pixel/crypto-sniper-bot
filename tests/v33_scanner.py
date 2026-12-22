@@ -2770,7 +2770,7 @@ def check_launch(yf, state, sym, d1, now):
     if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
         return 0                                    # قبلها هدوء (مو وسط فوضى)
     # لازم ينطلق من دعم أو من منطقة تجميع (طلب المستخدم)
-    # 📦 تجميع = آخر 5 أيام تداول (أسبوع) في نطاق ضيق ≤20%، والانطلاقة تبدأ من داخله (طلب المستخدم)
+    # 📦 تجميع = آخر 5 أيام تداول (أسبوع) أو أكثر في نطاق ≤35%، والانطلاقة تبدأ من داخله (طلب المستخدم)
     long_base_days(yf, sym, 1.0)
     dd = _cache.get(f"daily_{sym}_{nny.date()}")
     # أي منطقة تجميع أسبوع أو أكثر (أسبوعين، شهر، سنة) — حديثة أو قديمة (طلب المستخدم)
@@ -2779,7 +2779,7 @@ def check_launch(yf, state, sym, d1, now):
         lo_, hi_ = float("inf"), 0.0; n_ = 0
         for _, r in dd.iloc[::-1].iterrows():            # 1) تجميع حديث: من أمس ورا ما دام النطاق ≤20%
             lo2, hi2 = min(lo_, float(r["Low"])), max(hi_, float(r["High"]))
-            if lo2 <= 0 or (hi2 / lo2 - 1) * 100 > 20.0:
+            if lo2 <= 0 or (hi2 / lo2 - 1) * 100 > 35.0:
                 break
             lo_, hi_, n_ = lo2, hi2, n_ + 1
         if n_ >= 5 and lo_ * 0.97 <= o <= hi_ * 1.03:
@@ -2798,9 +2798,15 @@ def check_launch(yf, state, sym, d1, now):
     regc = d1[(et.date <= nny.date()) & (mm >= 570) & (mm < 960) & (d1.index < bar.name)]
     if len(regc):
         refs.append((float(regc["Close"].iloc[-1]), "إغلاق السوق"))
-    sup = next(((v, n) for v, n in refs if v > 0 and v * 0.95 <= box_lo <= v * 1.05), None)
-    if not box:
-        return 0                                    # ⚡ من منطقة تجميع أسبوع+ بس
+    base_lo = float(d1.iloc[max(0, len(d1) + i - 20):len(d1) + i]["Low"].min())
+    sup = next(((v, n) for v, n in refs if v > 0 and v * 0.95 <= base_lo <= v * 1.05), None)
+    if sup:                                         # الدعم يصلح بس إذا السهم مو في ترند هابط (VERI)
+        hi_ref = max(float(dd["High"].iloc[-1]) if dd is not None and len(dd) else 0.0,
+                     float(tdy["High"].max()) if len(tdy) else 0.0)
+        if hi_ref > 0 and c < hi_ref * 0.85:
+            sup = None
+    if not box and not sup:
+        return 0                                    # ⚡ من تجميع أسبوع+ أو من دعم بدون ترند هابط
     base_txt = (f"🧱 انطلق من دعم {fp(sup[0])} ({sup[1]})" if sup else "") + \
                ((" | " if sup else "") + box_txt)
     with _lock:
