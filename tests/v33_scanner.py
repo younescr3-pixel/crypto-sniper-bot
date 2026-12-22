@@ -357,8 +357,10 @@ def fast_screen(yf, state):
                       Q("gt", ["dayvolume", 50_000])])
         quotes = yf.screen(q, size=100, sortField="percentchange", sortAsc=False).get("quotes", [])
     except Exception as e:
-        log(f"fast screen failed: {e}")
-        return
+        log(f"fast screen failed: {e} — نجرب ألباكا")
+        quotes = alpaca_movers()                    # احتياط: ياهو يرفض (401 Invalid Crumb)
+        if not quotes:
+            return
     added = 0
     for x in quotes:
         remember(x)
@@ -368,6 +370,22 @@ def fast_screen(yf, state):
             state["hot"][sym] = time.time()
     if added:
         log(f"fast screen: {added} new movers")
+def alpaca_movers():
+    if not os.getenv("ALPACA_KEY"):
+        return []
+    try:
+        req = urllib.request.Request("https://data.alpaca.markets/v1beta1/screener/stocks/movers?top=50",
+                                     headers={"APCA-API-KEY-ID": os.getenv("ALPACA_KEY", ""),
+                                              "APCA-API-SECRET-KEY": os.getenv("ALPACA_SECRET", "")})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            d = json.loads(r.read().decode())
+        out = [{"symbol": g["symbol"]} for g in d.get("gainers", [])
+               if MIN_PRICE <= float(g.get("price") or 0) <= MAX_START_PRICE * 1.5 and float(g.get("percent_change") or 0) > FAST_MIN_CHANGE]
+        log(f"alpaca movers: {len(out)}")
+        return out
+    except Exception as e:
+        log(f"alpaca movers failed: {e}")
+        return []
 def to_arabic(text):
     key = f"tr_{text}"
     if key in _cache:
@@ -2338,7 +2356,7 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
         "💡 حط الأمر الحين — الذيل ينزل له وينفّذ لحاله",
     ] + tail), click=chart(sym), priority=5, tags=["small_red_triangle_down"])
     return 1
-HAM_MODE = True       # 🔨 تأكيد: مطرقة أو ابتلاعية شرائية داخل منطقة طلب 🔻 (طلب المستخدم)
+HAM_MODE = False      # 🔨 (موقوف بطلب المستخدم) تأكيد: مطرقة أو ابتلاعية شرائية داخل منطقة طلب 🔻 (طلب المستخدم)
 def check_hammer(state, sym, tday, nny):
     rec = state["hunter"].get("red3", {}).get(sym)
     if not rec or rec.get("day") != str(nny.date()) or not rec.get("lv") or neg_today(state, sym):
