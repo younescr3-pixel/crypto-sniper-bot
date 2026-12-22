@@ -229,7 +229,7 @@ def log(msg):
     print(f"[{datetime.now(RIYADH).strftime('%H:%M:%S')}] {msg}", flush=True)
 def send(title, message, click=None, priority=4, tags=None, actions=None):
     payload = {"topic": NTFY_TOPIC, "title": title, "message": message,
-               "priority": priority, "tags": tags or ["rotating_light"]}
+               "priority": priority, "tags": ["rotating_light"] if tags is None else tags}
     if click:
         payload["click"] = click
     if actions is None and click and "tradingview" in click:   # زرين: دراية + الشارت (طلب المستخدم)
@@ -618,7 +618,7 @@ def news_loop(yf, state, stop_at):
                     b_ = f"📰 {head}\n" + b_                 # الخبر أول شي (طلب المستخدم)
                 else:
                     t_, b_ = f"📰 {sym} خبر: {imp[1]}", f"📰 {head}\n{datetime.now(RIYADH).strftime('%H:%M')}"
-                send(t_, b_, click=chart(sym), priority=4, tags=["newspaper"])
+                send(t_, b_, click=chart(sym), priority=4, tags=[])
                 sent += 1
                 continue
             lines = [
@@ -2297,7 +2297,7 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
     sl = max(l3 * 0.995, l1 * (1 - MAX_STOP / 100))  # تحت 61.8% بشوي — وبالكثير 7%
     if COMPACT:
         title, body = compact(sym, f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3), kind="🔻 طرف ذيل")
-        send(title, body, click=chart(sym), priority=5, tags=["shopping_cart"])
+        send(title, body, click=chart(sym), priority=5, tags=[])
         return 1
     send(f"🔻 {sym} نازل للطلب — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
         f"📈 طار اليوم من {fp(pc)} إلى {fp(hi)} ({(hi / pc - 1) * 100:+.0f}%) والحين نازل {'شمعة' if k == 1 else ('شمعتين' if k == 2 else f'{k} شموع')} ({drop:.0f}%)",
@@ -2630,7 +2630,7 @@ def check_supwick(yf, state, sym, d1, now):
     t3 = hi5 if hi5 > t2 * 1.03 else avg * 1.20
     if COMPACT:
         title, body = compact(sym, f"دعم {fp(lvl)} (ارتد منه {touches} مرات)", o1, o2, stop, (t1, t2, t3), kind="🧱 ارتداد دعم")
-        send(title, body, click=chart(sym), priority=4, tags=["shopping_cart"])
+        send(title, body, click=chart(sym), priority=4, tags=[])
         return 1
     send(f"🧱 {sym} نازل لدعم قوي — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
         f"🧱 الدعم {fp(lvl)} ({nm}) ارتد منه {touches} مرات — السهم فوقه بـ {(p / lvl - 1) * 100:.1f}% ونازل",
@@ -2711,8 +2711,8 @@ LAUNCH_MIN = 5.0
 LAUNCH_CAP = 20
 def check_launch(yf, state, sym, d1, now):
     nny = now.astimezone(NY); m = nny.hour * 60 + nny.minute
-    if nny.weekday() >= 5 or not (4 * 60 <= m < 20 * 60) or neg_today(state, sym):
-        return 0
+    if nny.weekday() >= 5 or not (570 <= m < 960) or neg_today(state, sym):
+        return 0                                    # ⚡ وقت السوق الرسمي بس (سيولة حقيقية + بدون رسوم)
     st = state["hunter"].setdefault("launch", {}); day = str(nny.date())
     if st.get(sym) == day:
         return 0
@@ -2728,7 +2728,7 @@ def check_launch(yf, state, sym, d1, now):
     i = -2 if now - last_t < timedelta(seconds=60) else -1      # آخر شمعة مقفلة
     bar = d1.iloc[i]; prior = d1.iloc[i - 10:i]
     o, h, l, c = (float(bar[x]) for x in ("Open", "High", "Low", "Close"))
-    if o <= 0 or c < MIN_PRICE or c > MAX_PRICE or len(prior) < 8:
+    if o <= 0 or c > MAX_PRICE or len(prior) < 8:   # أي سهم تحت 5$ (طلب المستخدم)
         return 0
     body = (c / o - 1) * 100
     if body < LAUNCH_MIN or (h - c) > 0.25 * (h - l):
@@ -2757,11 +2757,12 @@ def check_launch(yf, state, sym, d1, now):
         st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
         state["watch"][sym] = time.time()
     hgt = c - o
-    stop = max((o + c) / 2 * 0.995, c * (1 - MAX_STOP / 100))
-    tg = (c + hgt, c + 2 * hgt, c + 3 * hgt)
-    title, body_txt = compact(sym, f"⚡ انطلاق +{body:.0f}% في دقيقة", c, None, stop, tg,
-                              base_txt + "\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ انطلاق")
-    send(title, body_txt, click=chart(sym), priority=5, tags=["zap"])
+    ent = (o + c) / 2                               # الدخول على نص جسم الشمعة (ترجيع) بدل ملاحقة القمة
+    stop = max(o * 0.995, ent * (1 - MAX_STOP / 100))
+    tg = (c, c + hgt, c + 2 * hgt)
+    title, body_txt = compact(sym, f"⚡ انطلاق +{body:.0f}% في دقيقة", ent, None, stop, tg,
+                              base_txt + "\n📍 أمر محدد على نص الشمعة — لا تلحقه\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ انطلاق")
+    send(title, body_txt, click=chart(sym), priority=5, tags=[])
     return 1
 def low_5d_daily(yf, sym):
     long_base_days(yf, sym, 1.0)
