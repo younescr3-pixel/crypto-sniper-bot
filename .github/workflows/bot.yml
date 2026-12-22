@@ -598,6 +598,28 @@ jobs:
               except Exception as e:
                   log(f"news_levels {sym}: {e}")
                   return []
+          _NAME_GENERIC = {"inc", "corp", "corporation", "company", "group", "holdings", "holding", "limited", "ltd", "plc",
+                           "the", "and", "of", "american", "international", "global", "services", "technologies", "technology",
+                           "therapeutics", "pharmaceuticals", "pharma", "biotherapeutics", "sciences", "systems", "solutions",
+                           "energy", "capital", "partners", "industries", "enterprises", "acquisition", "co", "sa", "nv", "ag"}
+          def news_is_ours(yf, sym, title):
+              """📰 الخبر لازم يكون عن نفس الشركة صاحبة الرمز (طلب المستخدم: AMS اللندنية ≠ AMS الأمريكية)"""
+              t = title.lower()
+              if re.search(r"(nasdaq|nyse|amex|otc)[^)\]]{0,20}\b" + re.escape(sym.lower()) + r"\b", t):
+                  return True
+              key = f"lname_{sym}"
+              if key not in _cache:
+                  try:
+                      inf = yf.Ticker(sym).info
+                      _cache[key] = (inf.get("longName") or inf.get("shortName") or "")
+                  except Exception:
+                      _cache[key] = ""
+              name = _cache[key]
+              if not name:
+                  return True                                 # ما عرفنا الاسم — لا نمنع
+              words = [w for w in re.findall(r"[a-z0-9]+", name.lower()) if len(w) >= 3 and w not in _NAME_GENERIC]
+              return not words or any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in words)
+          _DONE_RX = re.compile(r"\b(complete[sd]?|completion|closes|closed|closing of|finali[sz]e[sd]?)\b", re.I)
           def news_loop(yf, state, stop_at):
               while time.time() < stop_at:
                   t0 = time.time()
@@ -644,6 +666,12 @@ jobs:
                       imp = news_impact(title, nss)
                       if not imp:
                           continue                               # خبر ما يحرّك السهم — ما نرسله
+                      if imp[1] in ("استحواذ", "اندماج", "عرض شراء") and _DONE_RX.search(title):
+                          log(f"📰 {sym} تجاهلنا: اكتمال صفقة قديمة — {title[:60]}")
+                          continue                               # اكتمال صفقة معلنة من قبل — ما يحرّك
+                      if not news_is_ours(yf, sym, title):
+                          log(f"📰 {sym} تجاهلنا: الخبر عن شركة ثانية — {title[:60]}")
+                          continue
                       if imp[0] == "🔴" and NEG_BLOCK:
                           with _lock:
                               state.setdefault("neg", {})[sym] = str(datetime.now(NY).date())
