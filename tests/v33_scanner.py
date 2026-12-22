@@ -233,7 +233,9 @@ def send(title, message, click=None, priority=4, tags=None, actions=None):
     if click:
         payload["click"] = click
     if actions is None and click and "tradingview" in click:   # زرين: دراية + الشارت (طلب المستخدم)
-        actions = [("عوائد", "shortcuts://run-shortcut?name=%D8%B9%D9%88%D8%A7%D8%A6%D8%AF"), ("دراية", "derayah://"), ("تردينق فيو", click)]
+        _sy = urllib.parse.unquote(urllib.parse.parse_qs(urllib.parse.urlparse(click).query).get("symbol", [""])[0]).split(":")[-1]
+        actions = [("عوائد", "shortcuts://run-shortcut?name=%D8%B9%D9%88%D8%A7%D8%A6%D8%AF&input=text&text=" + urllib.parse.quote(_sy)),
+                   ("دراية", "derayah://"), ("تردينق فيو", click)]   # عوائد: الاختصار ينسخ الرمز ويفتح التطبيق
     if actions:                                    # أزرار ntfy (3 بالكثير) — كل زر يفتح شارت سهم
         payload["actions"] = [{"action": "view", "label": lb, "url": u, "clear": False} for lb, u in actions[:3]]
     log_alert(title, message)
