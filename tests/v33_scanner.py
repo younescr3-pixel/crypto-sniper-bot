@@ -2856,8 +2856,22 @@ def check_break(yf, state, sym, d1, now):
     if len(done) < 2:
         return 0
     last = done.iloc[-1]; c = float(last["Close"])
-    if c < R * 1.01 or float(done["Close"].iloc[:-1].max()) >= R * 1.01:
-        return 0                                    # لازم أول إغلاق 3د فوق المقاومة اليوم
+    if c < R * 1.01:
+        return 0
+    # 🚀 الاختراق الثاني بس (ملاحظة المستخدم): كسر أول → فشل وسكّر تحت المقاومة → كسر ثاني الحين
+    cl = done["Close"].values[:-1]
+    up = [k for k, v in enumerate(cl) if v >= R * 1.01]
+    if not up:
+        return 0                                    # هذا الاختراق الأول — نسجّله بس وما نرسل
+    i1 = up[0]
+    dn = [k for k in range(i1 + 1, len(cl)) if cl[k] < R]
+    if not dn:
+        return 0                                    # ما فشل بعد الأول (ما زال فوق) — مو اختراق ثاني
+    i2 = dn[0]
+    if any(cl[k] >= R * 1.01 for k in range(i2 + 1, len(cl))):
+        return 0                                    # الكسر الثاني صار قبل — فاتنا
+    pb_lo = float(done["Low"].iloc[i1:].min())      # قاع الرجعة بين الاختراقين
+    t_first = done.index[i1].tz_convert(RIYADH).strftime("%H:%M")
     prior = tdy.iloc[-11:-1]                         # سهم حي (مو شموع منقطة)
     if int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum()) >= 4:
         return 0
@@ -2866,14 +2880,14 @@ def check_break(yf, state, sym, d1, now):
         if len(vv) >= 5 and vv.mean() > 0 and float(last["Volume"]) < 3 * vv.mean():
             return 0
     entry = R * 1.01
-    stop = max(R * 0.96, entry * (1 - MAX_STOP / 100))
+    stop = max(min(pb_lo * 0.995, R * 0.99), entry * (1 - MAX_STOP / 100))   # تحت قاع الرجعة
     h = R - lo5
     t1 = max(R + h * 0.5, entry * 1.05); t2 = max(R + h, t1 * 1.04); t3 = max(R + h * 1.618, t2 * 1.04)
     with _lock:
         st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
         state["watch"][sym] = time.time()
-    title, body = compact(sym, f"🚀 كسر قمة 5 أيام {fp(R)} (السعر {fp(c)})", entry, None, stop, (t1, t2, t3),
-                          "📍 لا تلحقه — أمر محدد عند المقاومة المكسورة وانتظره يرجع يلمسها", kind="🚀 اختراق")
+    title, body = compact(sym, f"🚀 كسر قمة 5 أيام {fp(R)} مرتين — الأول فشل {t_first} (السعر {fp(c)})", entry, None, stop, (t1, t2, t3),
+                          f"📉 قاع الرجعة بينهم {fp(pb_lo)}\n📍 لا تلحقه — أمر محدد عند المقاومة المكسورة", kind="🚀 اختراق ثاني")
     send(title, body, click=chart(sym), priority=4, tags=[])
     return 1
 def low_5d_daily(yf, sym):
