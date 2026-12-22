@@ -2775,6 +2775,11 @@ jobs:
               body = (c / o - 1) * 100
               if body < LAUNCH_MIN or (h - c) > 0.25 * (h - l):
                   return 0                                    # لازم 5%+ وتقفل قرب قمتها
+              # سهم ميت = شموع منقطة (خط بدون حركة) أو دقايق ناقصة بدون تداول — نتجاهله (طلب المستخدم: ERNA)
+              flat = int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum())
+              span = (bar.name - prior.index[0]).total_seconds() / 60
+              if flat >= 4 or span > 20:
+                  return 0
               pr = ((prior["High"] - prior["Low"]) / prior["Close"]).mean() * 100
               if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
                   return 0                                    # قبلها هدوء (مو وسط فوضى)
