@@ -2,12 +2,12 @@ import urllib.request, json
 # تنبيه تجريبي فيه أزرار تفتح دراية وسهم
 body = {
   "topic": "YOUNES17",
-  "title": "🧪 تجربة 2 | FLD",
+  "title": "🧪 تجربة عوائد",
   "message": "📋 FLD\nاضغط الزر يفتح التطبيق، والصق اسم السهم في البحث",
   "actions": [
-    {"action": "view", "label": "1 دراية", "url": "derayah://stock/FLD"},
-    {"action": "view", "label": "2 دراية", "url": "derayah://symbol?symbol=FLD"},
-    {"action": "view", "label": "3 دراية", "url": "derayah://trade?symbol=FLD&market=US"},
+    {"action": "view", "label": "عوائد 1", "url": "awaed://"},
+    {"action": "view", "label": "عوائد 2", "url": "awaedapp://"},
+    {"action": "view", "label": "عوائد 3", "url": "co.awaed.app://"},
   ],
 }
 req = urllib.request.Request("https://ntfy.sh", data=json.dumps(body).encode(),
