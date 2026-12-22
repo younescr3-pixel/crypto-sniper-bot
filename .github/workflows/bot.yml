@@ -1170,7 +1170,7 @@ jobs:
               key = f"daily_{sym}_{datetime.now(NY).date()}"
               if key not in _cache:
                   try:
-                      d = yf.Ticker(sym).history(period="6mo", interval="1d", auto_adjust=False)
+                      d = yf.Ticker(sym).history(period="1y", interval="1d", auto_adjust=False)
                       d.index = d.index.tz_convert(NY) if d.index.tz is not None else d.index
                       _cache[key] = d[[x.date() < datetime.now(NY).date() for x in d.index]]
                   except Exception as e:
@@ -2787,11 +2787,23 @@ jobs:
               # 📦 تجميع = آخر 5 أيام تداول (أسبوع) في نطاق ضيق ≤20%، والانطلاقة تبدأ من داخله (طلب المستخدم)
               long_base_days(yf, sym, 1.0)
               dd = _cache.get(f"daily_{sym}_{nny.date()}")
-              box = False; box_lo = box_hi = 0.0
+              # أي منطقة تجميع أسبوع أو أكثر (أسبوعين، شهر، سنة) — حديثة أو قديمة (طلب المستخدم)
+              box = False; box_lo = box_hi = 0.0; box_days = 0; box_txt = ""
               if dd is not None and len(dd) >= 5:
-                  wk = dd.iloc[-5:]
-                  box_lo, box_hi = float(wk["Low"].min()), float(wk["High"].max())
-                  box = box_lo > 0 and (box_hi / box_lo - 1) * 100 <= 20.0 and box_lo * 0.97 <= o <= box_hi * 1.03
+                  lo_, hi_ = float("inf"), 0.0; n_ = 0
+                  for _, r in dd.iloc[::-1].iterrows():            # 1) تجميع حديث: من أمس ورا ما دام النطاق ≤20%
+                      lo2, hi2 = min(lo_, float(r["Low"])), max(hi_, float(r["High"]))
+                      if lo2 <= 0 or (hi2 / lo2 - 1) * 100 > 20.0:
+                          break
+                      lo_, hi_, n_ = lo2, hi2, n_ + 1
+                  if n_ >= 5 and lo_ * 0.97 <= o <= hi_ * 1.03:
+                      box, box_lo, box_hi, box_days = True, lo_, hi_, n_
+                      box_txt = f"📦 بعد تجميع {n_} يوم ({fp(box_lo)}–{fp(box_hi)})"
+                  else:                                             # 2) منطقة تجميع قديمة: سكّر عندها 10+ أيام خلال سنة
+                      near = dd[(dd["Close"] >= o * 0.92) & (dd["Close"] <= o * 1.08)]
+                      if len(near) >= 10:
+                          box, box_lo, box_hi, box_days = True, float(near["Close"].min()), float(near["Close"].max()), len(near)
+                          box_txt = f"📦 منطقة تجميع قديمة ({len(near)} يوم خلال سنة) ({fp(box_lo)}–{fp(box_hi)})"
               et = d1.index.tz_convert(NY); mm = et.hour * 60 + et.minute
               tdy = d1[(et.date == nny.date())].iloc[:-1 if i == -2 else None]
               refs = []
@@ -2801,10 +2813,10 @@ jobs:
               if len(regc):
                   refs.append((float(regc["Close"].iloc[-1]), "إغلاق السوق"))
               sup = next(((v, n) for v, n in refs if v > 0 and v * 0.95 <= box_lo <= v * 1.05), None)
-              if not box and not sup:
-                  return 0
+              if not box:
+                  return 0                                    # ⚡ من منطقة تجميع أسبوع+ بس
               base_txt = (f"🧱 انطلق من دعم {fp(sup[0])} ({sup[1]})" if sup else "") + \
-                         ((" | " if sup else "") + f"📦 بعد تجميع أسبوع ({fp(box_lo)}–{fp(box_hi)})" if box else "")
+                         ((" | " if sup else "") + box_txt)
               with _lock:
                   st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
                   state["watch"][sym] = time.time()
