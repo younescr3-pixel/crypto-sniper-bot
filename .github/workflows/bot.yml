@@ -281,7 +281,7 @@ jobs:
               if actions:                                    # أزرار ntfy (3 بالكثير) — كل زر يفتح شارت سهم
                   payload["actions"] = [{"action": "view", "label": lb, "url": u, "clear": False} for lb, u in actions[:3]]
               log_alert(title, message)
-              if title[:1] in "🔻🟢✅🧱📰🛒⚡":
+              if title[:1] in "🔻🟢✅🧱📰🛒⚡🚀":
                   log("ALERTBODY " + title + " ¦ " + message.replace("\n", " ¦ "))
               req = urllib.request.Request("https://ntfy.sh", data=json.dumps(payload).encode("utf-8"),
                                            headers={"Content-Type": "application/json"})
@@ -2864,6 +2864,60 @@ jobs:
                                         base_txt + "\n📍 أمر محدد على نص الشمعة — لا تلحقه\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ انطلاق")
               send(title, body_txt, click=chart(sym), priority=5, tags=[])
               return 1
+          BRK_MODE = True       # 🚀 إعادة اختبار الاختراق (تجربة — طلب المستخدم): كسر قمة 5 أيام → أمر عند المقاومة المكسورة
+          BRK_CAP = 20
+          def check_break(yf, state, sym, d1, now):
+              nny = now.astimezone(NY); m = nny.hour * 60 + nny.minute
+              if nny.weekday() >= 5 or not (240 <= m < 1200) or neg_today(state, sym):
+                  return 0
+              st = state["hunter"].setdefault("brk", {}); day = str(nny.date())
+              if st.get(sym) == day:
+                  return 0
+              cnt = st.get("_cnt") if (st.get("_cnt") or {}).get("day") == day else {"day": day, "n": 0}
+              if cnt["n"] >= BRK_CAP:
+                  return 0
+              d1 = d1.dropna(subset=["Close"])
+              if len(d1) < 30 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=5):
+                  return 0
+              long_base_days(yf, sym, 1.0)
+              dd = _cache.get(f"daily_{sym}_{nny.date()}")
+              if dd is None or len(dd) < 5:
+                  return 0
+              wk = dd.iloc[-5:]
+              R = float(wk["High"].max()); lo5 = float(wk["Low"].min())
+              if R <= 0 or R > MAX_PRICE or lo5 <= 0:
+                  return 0
+              et = d1.index.tz_convert(NY)
+              tdy = d1[et.date == nny.date()]
+              if len(tdy) < 10:
+                  return 0
+              _, b3 = to_bars(tdy)
+              if len(b3) < 3:
+                  return 0
+              done = b3.iloc[:-1] if now - b3.index[-1].to_pydatetime() < timedelta(minutes=BAR_MIN) else b3
+              if len(done) < 2:
+                  return 0
+              last = done.iloc[-1]; c = float(last["Close"])
+              if c < R * 1.01 or float(done["Close"].iloc[:-1].max()) >= R * 1.01:
+                  return 0                                    # لازم أول إغلاق 3د فوق المقاومة اليوم
+              prior = tdy.iloc[-11:-1]                         # سهم حي (مو شموع منقطة)
+              if int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum()) >= 4:
+                  return 0
+              if 570 <= m < 960:                               # وقت السوق: حجم 3 أضعاف المعتاد
+                  vv = done["Volume"].iloc[-21:-1]
+                  if len(vv) >= 5 and vv.mean() > 0 and float(last["Volume"]) < 3 * vv.mean():
+                      return 0
+              entry = R * 1.01
+              stop = max(R * 0.96, entry * (1 - MAX_STOP / 100))
+              h = R - lo5
+              t1 = max(R + h * 0.5, entry * 1.05); t2 = max(R + h, t1 * 1.04); t3 = max(R + h * 1.618, t2 * 1.04)
+              with _lock:
+                  st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
+                  state["watch"][sym] = time.time()
+              title, body = compact(sym, f"🚀 كسر قمة 5 أيام {fp(R)} (السعر {fp(c)})", entry, None, stop, (t1, t2, t3),
+                                    "📍 لا تلحقه — أمر محدد عند المقاومة المكسورة وانتظره يرجع يلمسها", kind="🚀 اختراق")
+              send(title, body, click=chart(sym), priority=4, tags=[])
+              return 1
           def low_5d_daily(yf, sym):
               long_base_days(yf, sym, 1.0)
               d = _cache.get(f"daily_{sym}_{datetime.now(NY).date()}")
@@ -3515,6 +3569,7 @@ jobs:
                          (check_support(yf, state, sym, d1, now) if SUP_MODE else 0) + \
                          (check_supwick(yf, state, sym, d1, now) if SW_MODE else 0) + \
                          (check_launch(yf, state, sym, d1, now) if LAUNCH_MODE else 0) + \
+                         (check_break(yf, state, sym, d1, now) if BRK_MODE else 0) + \
                          (check_ahmove(yf, state, sym, d1, now) if AHM_MODE else 0) + \
                          (check_dropend(yf, state, sym, d1, now) if END_MODE else 0) + \
                          (check_liq(yf, state, sym, d1, now) if LIQ_MODE else 0)

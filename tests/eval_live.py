@@ -12,7 +12,7 @@ for line in r.splitlines():
     if t.startswith("🧪"):
         continue
     kind = sym = None
-    mm = re.match(r"^(🔻|🧱|⚡)[^|]*\|\s*([A-Z.]+)\s*\|", t)
+    mm = re.match(r"^(🔻|🧱|⚡|🚀)[^|]*\|\s*([A-Z.]+)\s*\|", t)
     if mm:
         kind, sym = mm.group(1), mm.group(2)
     mm2 = re.match(r"^📰\s*([A-Z.]+)\s*—", t)
