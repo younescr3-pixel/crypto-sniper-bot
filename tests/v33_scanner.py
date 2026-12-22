@@ -2742,9 +2742,14 @@ def check_launch(yf, state, sym, d1, now):
     if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
         return 0                                    # قبلها هدوء (مو وسط فوضى)
     # لازم ينطلق من دعم أو من منطقة تجميع (طلب المستخدم)
-    p20 = d1.iloc[max(0, len(d1) + i - 20):len(d1) + i]
-    box_lo, box_hi = float(p20["Low"].min()), float(p20["High"].max())
-    box = len(p20) >= 12 and (box_hi / box_lo - 1) * 100 <= 6.0
+    # 📦 تجميع = آخر 5 أيام تداول (أسبوع) في نطاق ضيق ≤20%، والانطلاقة تبدأ من داخله (طلب المستخدم)
+    long_base_days(yf, sym, 1.0)
+    dd = _cache.get(f"daily_{sym}_{nny.date()}")
+    box = False; box_lo = box_hi = 0.0
+    if dd is not None and len(dd) >= 5:
+        wk = dd.iloc[-5:]
+        box_lo, box_hi = float(wk["Low"].min()), float(wk["High"].max())
+        box = box_lo > 0 and (box_hi / box_lo - 1) * 100 <= 20.0 and box_lo * 0.97 <= o <= box_hi * 1.03
     et = d1.index.tz_convert(NY); mm = et.hour * 60 + et.minute
     tdy = d1[(et.date == nny.date())].iloc[:-1 if i == -2 else None]
     refs = []
@@ -2757,7 +2762,7 @@ def check_launch(yf, state, sym, d1, now):
     if not box and not sup:
         return 0
     base_txt = (f"🧱 انطلق من دعم {fp(sup[0])} ({sup[1]})" if sup else "") + \
-               ((" | " if sup else "") + f"📦 بعد تجميع {len(p20)} دقيقة ({fp(box_lo)}–{fp(box_hi)})" if box else "")
+               ((" | " if sup else "") + f"📦 بعد تجميع أسبوع ({fp(box_lo)}–{fp(box_hi)})" if box else "")
     with _lock:
         st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
         state["watch"][sym] = time.time()
