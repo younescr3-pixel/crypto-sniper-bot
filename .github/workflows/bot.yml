@@ -274,6 +274,8 @@ jobs:
                          "priority": priority, "tags": tags or ["rotating_light"]}
               if click:
                   payload["click"] = click
+              if actions is None and click and "tradingview" in click:   # زرين: دراية + الشارت (طلب المستخدم)
+                  actions = [("افتح دراية", "derayah://"), ("تردينق فيو", click)]
               if actions:                                    # أزرار ntfy (3 بالكثير) — كل زر يفتح شارت سهم
                   payload["actions"] = [{"action": "view", "label": lb, "url": u, "clear": False} for lb, u in actions[:3]]
               log_alert(title, message)
@@ -2262,12 +2264,12 @@ jobs:
               return n + 1
           SEP = "━━━━━━━━━━━━"
           COMPACT = True   # 🛒 شكل مختصر موحّد (طلب المستخدم): دخول + أرخص + وقف + أهداف + طريقة البيع + السبب
-          def compact(sym, why, entry, cheap, stop, tg, extra=None):
+          def compact(sym, why, entry, cheap, stop, tg, extra=None, kind="🛒"):
               """يرجع (العنوان، النص) — نفس الشكل لكل تنبيهات الدخول"""
               nny = datetime.now(NY); m = nny.hour * 60 + nny.minute
               regular = 570 <= m < 960
               pc_ = lambda x: f"{(x / entry - 1) * 100:+.0f}%"
-              title = f"🛒 {sym} | ادخل {fp(entry)} | وقف {fp(stop)}"
+              title = f"{kind} | {sym} | ادخل {fp(entry)} | وقف {fp(stop)}"   # نوع التنبيه في العنوان (طلب المستخدم)
               body = [f"🛒 ادخل {fp(entry)}" + (f" | أرخص {fp(cheap)}" if cheap and cheap < entry * 0.995 else ""),
                       f"🛑 وقف {fp(stop)} ({pc_(stop)})",
                       f"🎯 {fp(tg[0])} | {fp(tg[1])} | {fp(tg[2])}",
@@ -2336,7 +2338,7 @@ jobs:
               find_exchange(yf, sym)
               sl = max(l3 * 0.995, l1 * (1 - MAX_STOP / 100))  # تحت 61.8% بشوي — وبالكثير 7%
               if COMPACT:
-                  title, body = compact(sym, f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3))
+                  title, body = compact(sym, f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3), kind="🔻 طرف ذيل")
                   send(title, body, click=chart(sym), priority=5, tags=["shopping_cart"])
                   return 1
               send(f"🔻 {sym} نازل للطلب — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
@@ -2669,7 +2671,7 @@ jobs:
               t1, t2 = avg * 1.06, avg * 1.12
               t3 = hi5 if hi5 > t2 * 1.03 else avg * 1.20
               if COMPACT:
-                  title, body = compact(sym, f"دعم {fp(lvl)} (ارتد منه {touches} مرات)", o1, o2, stop, (t1, t2, t3))
+                  title, body = compact(sym, f"دعم {fp(lvl)} (ارتد منه {touches} مرات)", o1, o2, stop, (t1, t2, t3), kind="🧱 ارتداد دعم")
                   send(title, body, click=chart(sym), priority=4, tags=["shopping_cart"])
                   return 1
               send(f"🧱 {sym} نازل لدعم قوي — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
@@ -2800,8 +2802,8 @@ jobs:
               stop = max((o + c) / 2 * 0.995, c * (1 - MAX_STOP / 100))
               tg = (c + hgt, c + 2 * hgt, c + 3 * hgt)
               title, body_txt = compact(sym, f"⚡ انطلاق +{body:.0f}% في دقيقة", c, None, stop, tg,
-                                        base_txt + "\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1")
-              send("⚡" + title[1:], body_txt, click=chart(sym), priority=5, tags=["zap"])
+                                        base_txt + "\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ انطلاق")
+              send(title, body_txt, click=chart(sym), priority=5, tags=["zap"])
               return 1
           def low_5d_daily(yf, sym):
               long_base_days(yf, sym, 1.0)
