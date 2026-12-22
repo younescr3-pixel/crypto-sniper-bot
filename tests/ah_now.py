@@ -7,14 +7,18 @@ rows = []
 for k in range(0, len(syms), 250):
     ch = syms[k:k + 250]
     try:
-        d = yf.download(ch, period="1d", interval="1m", prepost=True, group_by="ticker", progress=False, threads=True, auto_adjust=False)
+        d = yf.download(ch, period="2d", interval="1m", prepost=True, group_by="ticker", progress=False, threads=True, auto_adjust=False)
     except Exception as e:
         print("err", e); continue
     for s in ch:
         try: x = d[s].dropna(subset=["Close"])
         except Exception: continue
         if x.empty: continue
-        et = x.index.tz_convert("America/New_York"); mm = et.hour * 60 + et.minute
+        et = x.index.tz_convert("America/New_York")
+        day = sorted(set(et.date))
+        tgt = [dd for dd in day if dd.weekday() < 5 and str(dd) <= "2026-12-21"]
+        if not tgt: continue
+        x = x[et.date == tgt[-1]]; et = x.index.tz_convert("America/New_York"); mm = et.hour * 60 + et.minute
         reg = x[(mm >= 570) & (mm < 960)]; ah = x[mm >= 960]
         if reg.empty or ah.empty: continue
         rc = float(reg["Close"].iloc[-1]); last = float(ah["Close"].iloc[-1]); hi = float(ah["High"].max())
