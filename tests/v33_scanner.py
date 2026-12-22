@@ -239,7 +239,7 @@ def send(title, message, click=None, priority=4, tags=None, actions=None):
     if actions:                                    # أزرار ntfy (3 بالكثير) — كل زر يفتح شارت سهم
         payload["actions"] = [{"action": "view", "label": lb, "url": u, "clear": False} for lb, u in actions[:3]]
     log_alert(title, message)
-    if title[:1] in "🔻🟢✅🧱📰🛒⚡🚀":
+    if title[:1] in "🔻🟢✅🧱📰🛒⚡🚀🔨🟩":
         log("ALERTBODY " + title + " ¦ " + message.replace("\n", " ¦ "))
     req = urllib.request.Request("https://ntfy.sh", data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
@@ -2219,6 +2219,7 @@ def check_demand(yf, state, sym, d1, now):
     tail = [f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — {session_name()}"]
     n = 0 if (DEM_ONLY_GREEN or not WICK_MODE or neg_today(state, sym)) else check_wick(yf, state, sym, tday, nny, pc, hi, z_lo, z_hi, stop, t1, t2, t3, dol, rv, tail)
     n += check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail, hi_t)
+    n += check_hammer(state, sym, tday, nny) if HAM_MODE else 0
     if zone_done:
         return n
     # 🟢 ننبه وهو يقرّب من المنطقة (قبل يوصلها الذيل) عشان تلحق تحط أمر شراء محدد
@@ -2321,7 +2322,8 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
     if rec and (rec["n"] >= RED3_MAX or time.time() - rec.get("t", 0) < 30 * 60):
         return 0
     with _lock:
-        rd[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time()}
+        rd[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time(),
+                   "lv": [l1, max(l2, l1 * 0.96), max(l3 * 0.995, l1 * (1 - MAX_STOP / 100)), t1, t2, t3]}
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     sl = max(l3 * 0.995, l1 * (1 - MAX_STOP / 100))  # تحت 61.8% بشوي — وبالكثير 7%
@@ -2335,6 +2337,48 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
         liq_line(dol, rv),
         "💡 حط الأمر الحين — الذيل ينزل له وينفّذ لحاله",
     ] + tail), click=chart(sym), priority=5, tags=["small_red_triangle_down"])
+    return 1
+HAM_MODE = True       # 🔨 تأكيد: مطرقة أو ابتلاعية شرائية داخل منطقة طلب 🔻 (طلب المستخدم)
+def check_hammer(state, sym, tday, nny):
+    rec = state["hunter"].get("red3", {}).get(sym)
+    if not rec or rec.get("day") != str(nny.date()) or not rec.get("lv") or neg_today(state, sym):
+        return 0
+    hm = state["hunter"].setdefault("hammer", {})
+    if hm.get(sym) == str(nny.date()):
+        return 0
+    l1, l2, sl, t1, t2, t3 = rec["lv"]
+    _, b = to_bars(tday)
+    if len(b) < 4:
+        return 0
+    i = -1 if b.index[-1] + pd.Timedelta(minutes=BAR_MIN) <= pd.Timestamp(nny) else -2
+    if len(b) + i < 2:
+        return 0
+    bt = b.index[i]
+    if pd.Timestamp(nny) - (bt + pd.Timedelta(minutes=BAR_MIN)) > pd.Timedelta(minutes=4):
+        return 0
+    bar, prv = b.iloc[i], b.iloc[i - 1]
+    o, h, l, c = (float(bar[k]) for k in ("Open", "High", "Low", "Close"))
+    rg = h - l; body = abs(c - o)
+    if rg <= 0 or not (sl < l <= l1 * 1.01) or c < l2 * 0.99:
+        return 0                                    # لازم الذيل داخل منطقة الطلب وما كسر الوقف
+    lower = min(o, c) - l; upper = h - max(o, c)
+    hammer = lower >= 2 * max(body, rg * 0.05) and upper <= 0.3 * rg and c >= l + 0.6 * rg
+    po, pc_ = float(prv["Open"]), float(prv["Close"])
+    engulf = pc_ < po and c > o and c >= po and o <= pc_
+    if not (hammer or engulf):
+        return 0
+    m = nny.hour * 60 + nny.minute
+    vv = b["Volume"].iloc[max(0, len(b) + i - 10):len(b) + i]
+    if 570 <= m < 960 and len(vv) >= 3 and vv.mean() > 0 and float(bar["Volume"]) < vv.mean():
+        return 0                                    # وقت السوق: الحجم لازم أعلى من المعتاد
+    with _lock:
+        hm[sym] = str(nny.date())
+    entry = min(c, l1)
+    stop = max(min(l * 0.995, sl), entry * (1 - MAX_STOP / 100))
+    kind = "🔨 مطرقة في المنطقة" if hammer else "🟩 ابتلاعية في المنطقة"
+    title, body_txt = compact(sym, f"{kind} — تأكيد قوي على طرف الذيل", entry, None, stop, (t1, t2, t3),
+                              f"🕯️ ذيل الشمعة {fp(l)} داخل منطقة الطلب ({fp(l2)}–{fp(l1)})", kind=kind)
+    send(title, body_txt, click=chart(sym), priority=5, tags=[])
     return 1
 WICK_MAX = 2          # ✅ تنبيه ذيل الارتداد: مرتين بالكثير لكل سهم باليوم
 WICK_MIN_RANGE = 1.5  # مدى الشمعة 1.5%+ (شمعة واضحة)
