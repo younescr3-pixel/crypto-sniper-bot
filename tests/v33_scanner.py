@@ -2760,8 +2760,6 @@ def check_launch(yf, state, sym, d1, now):
     o, h, l, c = (float(bar[x]) for x in ("Open", "High", "Low", "Close"))
     if o <= 0 or c > MAX_PRICE or len(prior) < 8:   # أي سهم تحت 5$ (طلب المستخدم)
         return 0
-    if not (570 <= m < 960) and c < 1.0:
-        return 0                                    # خارج السوق: فوق دولار بس (عوائد ما تتداول تحت دولار خارج السوق)
     body = (c / o - 1) * 100
     if body < LAUNCH_MIN or (h - c) > 0.25 * (h - l):
         return 0                                    # لازم 5%+ وتقفل قرب قمتها
