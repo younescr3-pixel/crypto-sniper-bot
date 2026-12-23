@@ -2350,7 +2350,7 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
     find_exchange(yf, sym)
     sl = max(l3 * 0.995, l1 * (1 - MAX_STOP / 100))  # تحت 61.8% بشوي — وبالكثير 7%
     if COMPACT:
-        title, body = compact(sym, f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3), kind="🔻 طرف ذيل")
+        title, body = compact(sym, f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3), kind="🔻 نازل لمنطقة الطلب")
         send(title, body, click=chart(sym), priority=5, tags=[])
         return 1
     send(f"🔻 {sym} نازل للطلب — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
@@ -2725,7 +2725,7 @@ def check_supwick(yf, state, sym, d1, now):
     t1, t2 = avg * 1.06, avg * 1.12
     t3 = hi5 if hi5 > t2 * 1.03 else avg * 1.20
     if COMPACT:
-        title, body = compact(sym, f"دعم {fp(lvl)} (ارتد منه {touches} مرات)", o1, o2, stop, (t1, t2, t3), kind="🧱 ارتداد دعم")
+        title, body = compact(sym, f"دعم {fp(lvl)} (ارتد منه {touches} مرات)", o1, o2, stop, (t1, t2, t3), kind="🧱 ارتداد من الدعم")
         send(title, body, click=chart(sym), priority=4, tags=[])
         return 1
     send(f"🧱 {sym} نازل لدعم قوي — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
@@ -2885,7 +2885,7 @@ def check_launch(yf, state, sym, d1, now):
     stop = max(o * 0.995, ent * (1 - MAX_STOP / 100))
     tg = (c, c + hgt, c + 2 * hgt)
     title, body_txt = compact(sym, f"⚡ انطلاق +{body:.0f}% في دقيقة", ent, None, stop, tg,
-                              base_txt + "\n📍 أمر محدد على نص الشمعة — لا تلحقه\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ انطلاق")
+                              base_txt + "\n📍 أمر محدد على نص الشمعة — لا تلحقه\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ بداية حركة")
     send(title, body_txt, click=chart(sym), priority=5, tags=[])
     return 1
 BRK_MODE = True       # 🚀 إعادة اختبار الاختراق (تجربة — طلب المستخدم): كسر قمة 5 أيام → أمر عند المقاومة المكسورة
