@@ -3041,6 +3041,12 @@ jobs:
                   pr = ((prior["High"] - prior["Low"]) / prior["Close"]).mean() * 100
                   if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
                       continue                                    # قبلها هدوء (مو وسط فوضى)
+                  p30 = d1.iloc[max(0, len(d1) + i - 30):len(d1) + i]   # مسار عرضي مستقيم، مو جاي من نزول (طلب المستخدم 24/12)
+                  if len(p30) >= 10:
+                      c0, c1 = float(p30["Close"].iloc[0]), float(p30["Close"].iloc[-1])
+                      rng30 = float(p30["High"].max()) / max(float(p30["Low"].min()), 1e-9) - 1
+                      if c1 < c0 * 0.97 or rng30 > 0.08:
+                          continue
                   found = True
                   break
               if not found:
