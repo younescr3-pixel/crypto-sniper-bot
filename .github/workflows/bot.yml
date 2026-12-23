@@ -2980,10 +2980,10 @@ jobs:
           LAUNCH_MODE = True     # ⚡ شمعة انطلاق دقيقة (تجربة — طلب المستخدم): بعد هدوء، شمعة خضرا 5%+ تقفل قرب قمتها
           LAUNCH_MIN = 5.0
           LAUNCH_CAP = 20
-          LAUNCH_PMIN, LAUNCH_PMAX = 1.05, 3.0
+          LAUNCH_PMIN, LAUNCH_PMAX = 1.05, 3.5
           def check_launch(yf, state, sym, d1, now):
               nny = now.astimezone(NY); m = nny.hour * 60 + nny.minute
-              if nny.weekday() >= 5 or not (240 <= m < 1200) or neg_today(state, sym):
+              if nny.weekday() >= 5 or not (240 <= m < 1200):
                   return 0                                    # ⚡ من البري ماركت لين نهاية الأفتر
               st = state["hunter"].setdefault("launch", {}); day = str(nny.date())
               if st.get(sym) == day:
@@ -3005,7 +3005,8 @@ jobs:
               pcl = float(prior["Close"].iloc[-1])
               body = max(c / o - 1, c / pcl - 1 if pcl > 0 else 0) * 100   # الجسم أو القفزة من إغلاق الشمعة اللي قبلها (فجوة) — مثل صورة المستخدم
               long_wick = (h - c) > 0.25 * max(h - min(l, pcl), 1e-9)   # ذيل طويل فوق: نرسل بتحذير (طلب المستخدم 23/12)
-              if c <= o or body < LAUNCH_MIN:
+              acc_hi = float(prior["High"].max())            # سقف التجميع (الدقايق الهادية قبلها)
+              if c <= o or c < acc_hi * 1.03:                 # ⚡ تقفل مرتفعة بوضوح فوق التجميع (+3%) — طلب المستخدم 23/12
                   return 0                                    # لازم 5%+ وتقفل قرب قمتها
               # سهم ميت = شموع منقطة (خط بدون حركة) أو دقايق ناقصة بدون تداول — نتجاهله (طلب المستخدم: ERNA)
               flat = int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum())
@@ -3051,8 +3052,8 @@ jobs:
                                float(tdy["High"].max()) if len(tdy) else 0.0)
                   if hi_ref > 0 and c < hi_ref * 0.85:
                       sup = None
-              if not box:                                     # ⚡ من منطقة تجميع أسبوع+ بس (طلب المستخدم 23/12)
-                  return 0                                    # ⚡ من تجميع أسبوع+ أو من دعم بدون ترند هابط
+              if not box_txt:                                 # ما فيه تجميع أيام: نكتب تجميع الدقايق
+                  box_txt = f"📦 طلعت من تجميع ({fp(float(prior['Low'].min()))}–{fp(acc_hi)})"
               base_txt = (f"🧱 انطلق من دعم {fp(sup[0])} ({sup[1]})" if sup else "") + \
                          ((" | " if sup else "") + box_txt)
               with _lock:
