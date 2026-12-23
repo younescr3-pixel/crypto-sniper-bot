@@ -403,7 +403,9 @@ jobs:
                   return "بري ماركت"
               if 9 * 60 + 30 <= m < 16 * 60:
                   return "السوق"
-              return None                                    # بعد الإغلاق: البوت يرتاح (طلب المستخدم — يخفف عن ياهو)
+              if 16 * 60 <= m < 20 * 60:
+                  return "بعد الإغلاق"                         # بعد 12 الليل الرياض: ⚡ بس (طلب المستخدم 23/12)
+              return None
           _cache = {}
           def universe(yf):
               if _cache.get("uni_t", 0) > time.time() - UNI_EVERY_SEC:
@@ -760,6 +762,9 @@ jobs:
           def news_loop(yf, state, stop_at):
               while time.time() < stop_at:
                   t0 = time.time()
+                  if session_name() == "بعد الإغلاق":           # بعد 12 الليل: الأخبار توقف (⚡ بس)
+                      time.sleep(60)
+                      continue
                   with _lock:
                       watch = set(state["watch"])
                       syms = list(dict.fromkeys(list(state["watch"]) + list(state["hot"])))[:200]
@@ -3043,7 +3048,7 @@ jobs:
                                float(tdy["High"].max()) if len(tdy) else 0.0)
                   if hi_ref > 0 and c < hi_ref * 0.85:
                       sup = None
-              if not box and not sup:
+              if not box:                                     # ⚡ من منطقة تجميع أسبوع+ بس (طلب المستخدم 23/12)
                   return 0                                    # ⚡ من تجميع أسبوع+ أو من دعم بدون ترند هابط
               base_txt = (f"🧱 انطلق من دعم {fp(sup[0])} ({sup[1]})" if sup else "") + \
                          ((" | " if sup else "") + box_txt)
@@ -3792,6 +3797,8 @@ jobs:
               ]), click=chart(sym), priority=5, tags=["city_sunset"])
               return 1
           def check_pine(yf, state, sym, d1, now):
+              if session(now) == "بعد الإغلاق":                # بعد 12 الليل: بداية الحركة ⚡ بس، وكل التنبيهات الثانية توقف
+                  return check_launch(yf, state, sym, d1, now) if LAUNCH_MODE else 0
               if CAND_MODE or LIQ_MODE:
                   return (check_ah(yf, state, sym, d1, now) if AH_LIVE else 0) + \
                          (check_cand(yf, state, sym, d1, now) if CAND_MODE else 0) + \
