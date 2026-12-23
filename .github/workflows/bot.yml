@@ -284,13 +284,14 @@ jobs:
                   _cache[key] = inf
                   _cache.setdefault(f"lname_{sym}", inf.get("longName") or inf.get("shortName") or "")
               inf = _cache[key]
-              parts = []
+              parts = []; rv_ = None
               try:
                   d = yf_mod().Ticker(sym).history(period="1d", interval="1m", prepost=True, auto_adjust=False)
                   v = d["Volume"].fillna(0)
                   avg = inf.get("averageDailyVolume3Month") or inf.get("averageVolume") or 0
                   if avg and v.sum() > 0:
-                      parts.append(f"حجم ×{v.sum() / avg:.1f}")
+                      rv_ = v.sum() / avg
+                      parts.append(f"حجم ×{rv_:.1f}")
                   if v.sum() > 0:
                       tp = (d["High"] + d["Low"] + d["Close"]) / 3
                       parts.append(f"VWAP {fp(float((tp * v).sum() / v.sum()))}")
@@ -323,7 +324,24 @@ jobs:
                   parts.append("🕌 شرعي تقريبي" if r < 30 else f"⚠️ الدين {r:.0f}% من القيمة")
               else:
                   parts.append("🕌 ❓ ما عرفنا")
-              return "📊 " + " | ".join(parts) if parts else ""
+              # 💪 حكم بسيط: قوي / متوسط / ضعيف (طلب المستخدم — بدل الأرقام)
+              fm = fl / 1e6 if fl else None
+              pts = 0; why = []
+              if rv_ is not None:
+                  if rv_ >= 5: pts += 2; why.append("تداول عالي")
+                  elif rv_ >= 2: pts += 1; why.append("تداول متوسط")
+                  else: why.append("تداول ضعيف")
+              if fm is not None:
+                  if fm < 10: pts += 2; why.append("أسهم قليلة")
+                  elif fm < 30: pts += 1; why.append("أسهم متوسطة")
+                  else: why.append("أسهم كثيرة")
+              if mk and mk[1] < -0.3:
+                  pts -= 1; why.append("السوق أحمر")
+              verdict = ""
+              if why:
+                  verdict = ("💪 السهم: قوي 🔥" if pts >= 3 else "💪 السهم: متوسط" if pts >= 1 else "💪 السهم: ضعيف ⚠️") + " — " + "، ".join(why)
+              line = "📊 " + " | ".join(parts) if parts else ""
+              return (verdict + "\n" + line).strip() if verdict else line
           def yf_mod():
               import yfinance
               return yfinance
