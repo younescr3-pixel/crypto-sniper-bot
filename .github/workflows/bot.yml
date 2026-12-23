@@ -107,7 +107,7 @@ jobs:
           USH_MAX_RANGE = 3.5
           # ===== 🌆 قائمة الأفتر ماركت + 🌃 قائمة التداول الليلي (بيانات Alpaca متأخرة 15 دقيقة) =====
           EXT_LISTS = True
-          WATCH_AT = (3, 0)     # 👀 أسهم للمراقبة من الأفتر: 3:00 فجر نيويورك (11:00 الظهر الرياض) — طلب المستخدم
+          WATCH_AT = (3, 45)    # 👀 أسهم للمراقبة: 3:45 فجر نيويورك (11:45 الظهر الرياض) — قبل الإغلاق + الأفتر + الليل
           WATCH_MIN_UP = 10.0
           WATCH_N = 8
           EXT_SEND_AH = False   # 🌆 قائمة الأفتر — موقفة (تبسيط) — 🏆 بس
@@ -337,9 +337,7 @@ jobs:
                   return "بري ماركت"
               if 9 * 60 + 30 <= m < 16 * 60:
                   return "السوق"
-              if 16 * 60 <= m < 20 * 60:
-                  return "بعد الإغلاق"
-              return None
+              return None                                    # بعد الإغلاق: البوت يرتاح (طلب المستخدم — يخفف عن ياهو)
           _cache = {}
           def universe(yf):
               if _cache.get("uni_t", 0) > time.time() - UNI_EVERY_SEC:
@@ -363,6 +361,10 @@ jobs:
           def broad_list(yf):
               if _cache.get("broad_t", 0) > time.time() - 6 * 3600 and _cache.get("broad"):
                   return _cache["broad"]
+              bc = (_cache.get("state_ref") or {}).get("broad_c") or {}
+              if bc.get("t", 0) > time.time() - 6 * 3600 and bc.get("l"):   # محفوظة من تشغيل سابق — ما نطلب ياهو
+                  _cache.update(broad_t=bc["t"], broad=bc["l"])
+                  return _cache["broad"]
               syms = []
               from yfinance import EquityQuery as Q
               base_q = [Q("eq", ["region", "us"]),
@@ -385,6 +387,8 @@ jobs:
                       break
               if syms:
                   _cache.update(broad_t=time.time(), broad=sorted(set(syms)))
+                  if _cache.get("state_ref") is not None:
+                      _cache["state_ref"]["broad_c"] = {"t": _cache["broad_t"], "l": _cache["broad"]}
                   log(f"broad list: {len(_cache['broad'])} stocks")
               return _cache.get("broad", [])
           def fast_screen(yf, state):
@@ -3240,9 +3244,9 @@ jobs:
               rows = sorted(rows, key=lambda x: -x["dol"])[:WATCH_N]
               rows = sorted(rows, key=lambda x: -x["chg"])
               if not rows:
-                  send("👀 أسهم للمراقبة — ما فيه شي طار في الأفتر", f"ما فيه سهم تحت {fp(MAX_PRICE)} طلع {WATCH_MIN_UP:.0f}%+ في أفتر {pd_} بسيولة كافية", priority=3, tags=["eyes"])
+                  send("👀 أسهم للمراقبة — ما فيه شي طار في الأفتر", f"ما فيه سهم تحت {fp(MAX_PRICE)} طلع {WATCH_MIN_UP:.0f}%+ قبل الإغلاق أو في الأفتر أو الليل ({pd_}) بسيولة كافية", priority=3, tags=["eyes"])
                   return
-              L = [f"🌆 طارت في أفتر ماركت {pd_} — راقبها في البريماركت", ""]
+              L = [f"تحركت قبل إغلاق {pd_} وفي الأفتر والليل — راقبها في البريماركت", ""]
               for i, x in enumerate(rows, 1):
                   pc, hi, last = x["pc"], x["hi"], x["last"]
                   rng = hi - pc
@@ -3251,13 +3255,23 @@ jobs:
                   t1, t2, t3 = hi - .236 * rng, hi, hi + .272 * rng
                   pc_ = lambda v: f"{(v / z38 - 1) * 100:+.0f}%"
                   where = "فوق المنطقة — انتظر" if last > z38 * 1.02 else ("📍 داخل المنطقة" if last >= z50 * .99 else "⚠️ نزل تحت المنطقة")
-                  L += [f"{i}. {x['sym']} +{x['chg']:.0f}% — آخر سعر {fp(last)} (إغلاق {fp(pc)} | أعلى {fp(hi)}) | سيولة {x['dol'] / 1e3:,.0f} ألف$",
+                  L += [f"{i}. {x.get('src', '')} {x['sym']} +{x['chg']:.0f}% — آخر سعر {fp(last)} (إغلاق {fp(pc)} | أعلى {fp(hi)}) | سيولة {x['dol'] / 1e3:,.0f} ألف$",
                         f"   📍 طرف الذيل: {fp(z50)} – {fp(z38)} | {where}",
                         f"   🛒 الدخول: {fp(z38)}  🛑 الوقف: {fp(stop)} ({pc_(stop)})",
                         f"   🎯 {fp(t1)} ({pc_(t1)}) | {fp(t2)} ({pc_(t2)}) | {fp(t3)} ({pc_(t3)})", ""]
               L += ["💡 لا تطارد — حط أمرك المحدد عند الدخول وانتظر الذيل", "⚠️ طلعات الأفتر كثير ترجع — التزم بالوقف",
                     f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض"]
               send(f"👀 أسهم للمراقبة اليوم ({len(rows)}) — طارت في الأفتر", "\n".join(L), click=chart(rows[0]["sym"]), priority=4, tags=["eyes"])
+          def closes_at(syms, day, hh, mm):
+              """سعر السهم عند وقت معيّن (آخر شمعة قبله بـ10 دقايق) — مرجع لحركة آخر ساعة قبل الإغلاق"""
+              e_ = datetime(day.year, day.month, day.day, hh, mm, tzinfo=NY)
+              ref = {}
+              for k in range(0, len(syms), 100):
+                  for sym, bs in alpaca_bars(syms[k:k + 100], e_ - timedelta(minutes=10), e_, "sip").items():
+                      if bs:
+                          ref[sym] = float(bs[-1]["c"])
+                  time.sleep(0.4)
+              return ref
           def ext_movers_any(syms, start, end, feed, ref_close, min_up, min_dollars):
               rows = []
               for k in range(0, len(syms), 100):
@@ -3540,8 +3554,20 @@ jobs:
                           pd_ = today - timedelta(days=3 if today.weekday() == 0 else 1)
                           syms = uni()
                           ref = regular_closes(syms, pd_)
-                          rows = ext_movers_any(syms, datetime(pd_.year, pd_.month, pd_.day, 16, 0, tzinfo=NY),
-                                                datetime(pd_.year, pd_.month, pd_.day, 20, 0, tzinfo=NY), "sip", ref, WATCH_MIN_UP, EX_AH_DOLLARS)
+                          D = lambda d, h, mi: datetime(d.year, d.month, d.day, h, mi, tzinfo=NY)
+                          rows = []
+                          for src, a_, b_, feed, rf in (
+                                  ("⏰ قبل الإغلاق", D(pd_, 15, 0), D(pd_, 16, 0), "sip", closes_at(syms, pd_, 15, 0)),
+                                  ("🌆 أفتر", D(pd_, 16, 0), D(pd_, 20, 0), "sip", ref),
+                                  ("🌃 ليل", D(pd_, 20, 0), D(today, 3, 40), "boats", ref)):
+                              for x in ext_movers_any(syms, a_, b_, feed, rf, WATCH_MIN_UP, EX_AH_DOLLARS):
+                                  x["src"] = src
+                                  rows.append(x)
+                          best = {}
+                          for x in rows:                              # نفس السهم في أكثر من فترة: نخلي الأقوى
+                              if x["sym"] not in best or x["chg"] > best[x["sym"]]["chg"]:
+                                  best[x["sym"]] = x
+                          rows = list(best.values())
                           ex["watch"] = str(today)
                           log(f"👀 للمراقبة: {len(rows)} سهم")
                           send_watch(rows, pd_)
@@ -3897,7 +3923,7 @@ jobs:
                   with open(STATE_FILE, encoding="utf-8") as f:
                       raw = json.load(f)
                   if raw.get("version") in (8, 9):
-                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour", "pine", "hunter") if k in raw})
+                      state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour", "pine", "hunter", "broad_c") if k in raw})
               except Exception:
                   pass
               _cache["state_ref"] = state
