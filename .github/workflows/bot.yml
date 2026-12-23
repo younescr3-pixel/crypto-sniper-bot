@@ -3004,7 +3004,8 @@ jobs:
                   return 0
               pcl = float(prior["Close"].iloc[-1])
               body = max(c / o - 1, c / pcl - 1 if pcl > 0 else 0) * 100   # الجسم أو القفزة من إغلاق الشمعة اللي قبلها (فجوة) — مثل صورة المستخدم
-              if c <= o or body < LAUNCH_MIN or (h - c) > 0.25 * max(h - min(l, pcl), 1e-9):
+              long_wick = (h - c) > 0.25 * max(h - min(l, pcl), 1e-9)   # ذيل طويل فوق: نرسل بتحذير (طلب المستخدم 23/12)
+              if c <= o or body < LAUNCH_MIN:
                   return 0                                    # لازم 5%+ وتقفل قرب قمتها
               # سهم ميت = شموع منقطة (خط بدون حركة) أو دقايق ناقصة بدون تداول — نتجاهله (طلب المستخدم: ERNA)
               flat = int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum())
@@ -3063,7 +3064,7 @@ jobs:
               stop = max(o * 0.995, ent * (1 - MAX_STOP / 100))
               tg = (c, c + hgt, c + 2 * hgt)
               title, body_txt = compact(sym, f"⚡ انطلاق +{body:.0f}% في دقيقة", ent, None, stop, tg,
-                                        base_txt + "\n📍 أمر محدد على نص الشمعة — لا تلحقه\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ بداية حركة")
+                                        base_txt + (f"\n⚠️ ذيل طويل فوق ({fp(h)}) — انتبه، الأقوى لو الشمعة الجاية تقفل فوقه" if long_wick else "") + "\n📍 أمر محدد على نص الشمعة — لا تلحقه\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ بداية حركة")
               send(title, body_txt, click=chart(sym), priority=5, tags=[])
               return 1
           BRK_MODE = False      # 🚀 (موقوف بطلب المستخدم — يتكرر مع 🔻) إعادة اختبار الاختراق (تجربة — طلب المستخدم): كسر قمة 5 أيام → أمر عند المقاومة المكسورة
