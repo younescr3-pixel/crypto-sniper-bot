@@ -209,7 +209,7 @@ BOOM_MIN_DOLLARS = 100_000  # وتداول فيه 100 ألف دولار آخر 1
 BOOM_COOLDOWN_MIN = 12 * 60   # مرة وحدة باليوم لكل سهم
 # ===== 📰 الأخبار =====
 NEWS_EVERY_SEC = 60  # يفحص الأخبار كل دقيقة (Benzinga عبر Alpaca، واحتياط ياهو)
-NEWS_MAX_AGE_MIN = 60
+NEWS_MAX_AGE_MIN = 15   # 📰 خبر جديد بس (إحصائية 23/12: الأخبار القديمة ما تحرك)
 # ===== البريماركت/بعد الإغلاق (ياهو يعطي حجم صفر) =====
 EXT_MIN_MOVE = 2.0   # الشمعة طالعة 2% أو أكثر
 EXT_ACT_BARS = 5     # تداول في 5 من آخر 6 دقايق على الأقل
@@ -486,7 +486,7 @@ def news_items(yf, sym):
     except Exception as e:
         log(f"news {sym} failed: {e}")
     return sorted(out, key=lambda x: -x[1])
-NEWS_MAX_PRICE = 10.0   # 📰 الأخبار تجي على الأسهم لين 10$
+NEWS_MAX_PRICE = 5.0    # 📰 تحت 5$ مثل باقي التنبيهات (إحصائية 23/12)
 def news_list(yf):
     """قائمة الأخبار: من 0.70$ إلى 10$ (أوسع من قائمة التنبيهات)"""
     if _cache.get("news_t", 0) > time.time() - 6 * 3600 and _cache.get("news_uni"):
@@ -602,6 +602,53 @@ def news_is_ours(yf, sym, title):
     words = [w for w in re.findall(r"[a-z0-9]+", name.lower()) if len(w) >= 3 and w not in _NAME_GENERIC]
     return not words or any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in words)
 _DONE_RX = re.compile(r"\b(complete[sd]?|completion|closes|closed|closing of|finali[sz]e[sd]?)\b", re.I)
+NEWS_CONFIRM = True      # 📰 يرسل بس إذا السهم طلع +5% بعد الخبر (إحصائية 23/12: 71% من الأخبار ما حركت السهم)
+NEWS_CONFIRM_UP = 5.0
+NEWS_CONFIRM_MIN = 30    # ننتظر لين 30 دقيقة من نزول الخبر
+def news_confirm(yf, state):
+    pend = state.setdefault("news_pend", {})
+    sent = 0
+    for sym, rec in list(pend.items()):
+        age = (time.time() - rec["ts"]) / 60
+        if age > NEWS_CONFIRM_MIN:
+            with _lock:
+                pend.pop(sym, None)
+            log(f"📰 {sym} الخبر ما حرّك السهم خلال {NEWS_CONFIRM_MIN} دقيقة — ما أرسلناه")
+            continue
+        try:
+            d = yf.Ticker(sym).history(period="1d", interval="1m", prepost=True, auto_adjust=False)
+            d.index = d.index.tz_convert("UTC")
+        except Exception:
+            continue
+        if d is None or len(d) < 3:
+            continue
+        t_pub = pd.Timestamp(rec["ts"], unit="s", tz="UTC")
+        pre, post = d[d.index <= t_pub], d[d.index > t_pub]
+        if post.empty:
+            continue
+        p0 = float(pre["Close"].iloc[-1]) if len(pre) else float(post["Open"].iloc[0])
+        cur = float(post["Close"].iloc[-1])
+        if p0 <= 0 or cur < p0 * (1 + NEWS_CONFIRM_UP / 100) or cur > NEWS_MAX_PRICE:
+            continue
+        m = datetime.now(NY).hour * 60 + datetime.now(NY).minute
+        if 570 <= m < 960 and len(pre) >= 10:          # وقت السوق: لازم تداول قوي بعد الخبر
+            vb = float(pre["Volume"].iloc[-30:].mean() or 0)
+            if vb > 0 and float(post["Volume"].mean()) < 3 * vb:
+                continue
+        with _lock:
+            pend.pop(sym, None)
+        lv = news_levels(yf, sym)
+        head = to_arabic(rec["title"]); head = head if len(head) <= 90 else head[:88] + "…"
+        mv = f"🚀 تحرك {(cur / p0 - 1) * 100:+.0f}% بعد الخبر (من {fp(p0)} إلى {fp(cur)}) خلال {age:.0f} دقيقة"
+        if isinstance(lv, dict):
+            _, b_ = compact(sym, f"خبر: {rec['type']}", lv["entry"], lv["cheap"], lv["stop"], lv["tg"])
+            t_ = f"📰 {sym} — {rec['type']} | ادخل {fp(lv['entry'])}"
+            b_ = f"📰 {head}\n{mv}\n" + b_
+        else:
+            t_, b_ = f"📰 {sym} خبر: {rec['type']}", f"📰 {head}\n{mv}"
+        send(t_, b_, click=chart(sym), priority=4, tags=[])
+        sent += 1
+    return sent
 def news_loop(yf, state, stop_at):
     while time.time() < stop_at:
         t0 = time.time()
@@ -660,6 +707,11 @@ def news_loop(yf, state, stop_at):
                 log(f"📰🔴 {sym} خبر سلبي ({imp[1]}) — منعنا تنبيهات الدخول عليه اليوم")
                 continue
             find_exchange(yf, sym)
+            if NEWS_CONFIRM:                           # ننتظر السهم يتحرك فعلاً بعد الخبر قبل ما نرسل
+                with _lock:
+                    state.setdefault("news_pend", {})[sym] = {"ts": ts, "title": title, "type": imp[1]}
+                log(f"📰 {sym} خبر ({imp[1]}) — ننتظر السهم يتحرك +{NEWS_CONFIRM_UP:.0f}%")
+                continue
             if COMPACT:
                 lv = news_levels(yf, sym)
                 head = to_arabic(title)
@@ -683,6 +735,7 @@ def news_loop(yf, state, stop_at):
             ]
             send(f"📰 {imp[0]} خبر مؤثر — {sym} ({imp[1]})", "\n".join(lines), click=chart(sym), priority=4, tags=["newspaper"])
             sent += 1
+        sent += news_confirm(yf, state)
         with _lock:
             for k, t in list(state["news_seen"].items()):
                 if time.time() - t > 2 * 86400:
@@ -2897,7 +2950,7 @@ def check_launch(yf, state, sym, d1, now):
                               base_txt + "\n📍 أمر محدد على نص الشمعة — لا تلحقه\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ بداية حركة")
     send(title, body_txt, click=chart(sym), priority=5, tags=[])
     return 1
-BRK_MODE = True       # 🚀 إعادة اختبار الاختراق (تجربة — طلب المستخدم): كسر قمة 5 أيام → أمر عند المقاومة المكسورة
+BRK_MODE = False      # 🚀 (موقوف بطلب المستخدم — يتكرر مع 🔻) إعادة اختبار الاختراق (تجربة — طلب المستخدم): كسر قمة 5 أيام → أمر عند المقاومة المكسورة
 BRK_CAP = 20
 def check_break(yf, state, sym, d1, now):
     nny = now.astimezone(NY); m = nny.hour * 60 + nny.minute
@@ -3890,7 +3943,7 @@ def main():
         with open(STATE_FILE, encoding="utf-8") as f:
             raw = json.load(f)
         if raw.get("version") in (8, 9):
-            state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour", "pine", "hunter", "broad_c") if k in raw})
+            state.update({k: raw[k] for k in ("hot", "sent", "moves", "watch", "news_seen", "money", "boom", "absorb", "spring", "spring_lvl", "day", "pos", "tight", "tight_hour", "pine", "hunter", "broad_c", "news_pend") if k in raw})
     except Exception:
         pass
     _cache["state_ref"] = state
