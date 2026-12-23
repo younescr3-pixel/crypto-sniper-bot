@@ -3013,27 +3013,35 @@ jobs:
               if len(d1) < 15:
                   return 0
               last_t = d1.index[-1].to_pydatetime()
-              if now - last_t > timedelta(minutes=4):
+              if now - last_t > timedelta(minutes=8):
                   return 0
-              i = -2 if now - last_t < timedelta(seconds=60) else -1      # آخر شمعة مقفلة
-              bar = d1.iloc[i]; prior = d1.iloc[i - 10:i]
-              o, h, l, c = (float(bar[x]) for x in ("Open", "High", "Low", "Close"))
-              if o <= 0 or not (LAUNCH_PMIN <= c <= LAUNCH_PMAX) or len(prior) < 8:   # ⚡ من 1.05 لين 3$ بس (طلب المستخدم 23/12)
+              i0 = -2 if now - last_t < timedelta(seconds=60) else -1      # آخر شمعة مقفلة
+              found = False
+              for i in range(i0, i0 - 6, -1):                # نشوف آخر 6 شموع مقفلة (المسح الواسع ممكن يتأخر — RGP 24/12)
+                  if len(d1) + i < 12 or now - d1.index[i].to_pydatetime() > timedelta(minutes=8):
+                      break
+                  bar = d1.iloc[i]; prior = d1.iloc[i - 10:i]
+                  o, h, l, c = (float(bar[x]) for x in ("Open", "High", "Low", "Close"))
+                  if o <= 0 or not (LAUNCH_PMIN <= c <= LAUNCH_PMAX) or len(prior) < 8:   # ⚡ من 1.05 لين 3$ بس (طلب المستخدم 23/12)
+                      continue
+                  pcl = float(prior["Close"].iloc[-1])
+                  body = max(c / o - 1, c / pcl - 1 if pcl > 0 else 0) * 100   # الجسم أو القفزة من إغلاق الشمعة اللي قبلها (فجوة) — مثل صورة المستخدم
+                  long_wick = (h - c) > 0.25 * max(h - min(l, pcl), 1e-9)   # ذيل طويل فوق: نرسل بتحذير (طلب المستخدم 23/12)
+                  acc_hi = float(prior["High"].max())            # سقف التجميع (الدقايق الهادية قبلها)
+                  if c <= o or c < acc_hi * 1.03:                 # ⚡ تقفل مرتفعة بوضوح فوق التجميع (+3%) — طلب المستخدم 23/12
+                      continue                                    # لازم 5%+ وتقفل قرب قمتها
+                  # سهم ميت = شموع منقطة (خط بدون حركة) أو دقايق ناقصة بدون تداول — نتجاهله (طلب المستخدم: ERNA)
+                  flat = int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum())
+                  span = (bar.name - prior.index[0]).total_seconds() / 60
+                  if flat >= 8 or span > 20:                     # شموع صغيرة هادية = تجميع (مقبول) | دقايق ناقصة أو كلها خطوط = سهم ميت
+                      continue
+                  pr = ((prior["High"] - prior["Low"]) / prior["Close"]).mean() * 100
+                  if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
+                      continue                                    # قبلها هدوء (مو وسط فوضى)
+                  found = True
+                  break
+              if not found:
                   return 0
-              pcl = float(prior["Close"].iloc[-1])
-              body = max(c / o - 1, c / pcl - 1 if pcl > 0 else 0) * 100   # الجسم أو القفزة من إغلاق الشمعة اللي قبلها (فجوة) — مثل صورة المستخدم
-              long_wick = (h - c) > 0.25 * max(h - min(l, pcl), 1e-9)   # ذيل طويل فوق: نرسل بتحذير (طلب المستخدم 23/12)
-              acc_hi = float(prior["High"].max())            # سقف التجميع (الدقايق الهادية قبلها)
-              if c <= o or c < acc_hi * 1.03:                 # ⚡ تقفل مرتفعة بوضوح فوق التجميع (+3%) — طلب المستخدم 23/12
-                  return 0                                    # لازم 5%+ وتقفل قرب قمتها
-              # سهم ميت = شموع منقطة (خط بدون حركة) أو دقايق ناقصة بدون تداول — نتجاهله (طلب المستخدم: ERNA)
-              flat = int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum())
-              span = (bar.name - prior.index[0]).total_seconds() / 60
-              if flat >= 8 or span > 20:                     # شموع صغيرة هادية = تجميع (مقبول) | دقايق ناقصة أو كلها خطوط = سهم ميت
-                  return 0
-              pr = ((prior["High"] - prior["Low"]) / prior["Close"]).mean() * 100
-              if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
-                  return 0                                    # قبلها هدوء (مو وسط فوضى)
               # لازم ينطلق من دعم أو من منطقة تجميع (طلب المستخدم)
               # 📦 تجميع = آخر 5 أيام تداول (أسبوع) أو أكثر في نطاق ≤35%، والانطلاقة تبدأ من داخله (طلب المستخدم)
               long_base_days(yf, sym, 1.0)
