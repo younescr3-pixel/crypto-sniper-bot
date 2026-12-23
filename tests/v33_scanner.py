@@ -268,7 +268,10 @@ def info_line(sym):
     if mk:
         parts.append(("السوق 🟢" if mk[1] > 0.3 else "السوق 🔴" if mk[1] < -0.3 else "السوق ⚪") + f" {mk[1]:+.1f}%")
     ind = (inf.get("industry") or "").lower()
-    debt, mcap = inf.get("totalDebt"), inf.get("marketCap")
+    px_ = inf.get("currentPrice") or inf.get("regularMarketPrice") or 0
+    debt = inf.get("totalDebt")
+    mcap = max([x for x in (inf.get("marketCap"), px_ * (inf.get("sharesOutstanding") or 0),
+                            px_ * (inf.get("impliedSharesOutstanding") or 0)) if x] or [0])
     if any(w in ind for w in _HARAM_IND):
         parts.append(f"⚠️ نشاط: {inf.get('industry')}")
     elif (inf.get("financialCurrency") or "USD") != (inf.get("currency") or "USD"):

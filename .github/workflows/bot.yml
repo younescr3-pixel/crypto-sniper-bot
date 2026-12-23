@@ -269,7 +269,73 @@ jobs:
           NY = ZoneInfo("America/New_York")
           def log(msg):
               print(f"[{datetime.now(RIYADH).strftime('%H:%M:%S')}] {msg}", flush=True)
+          INFO_LINE = True   # 📊 سطر معلومات تحت تنبيهات الدخول (معلومات بس — ما يغيّر الطريقة)
+          _HARAM_IND = ("bank", "insurance", "winer", "distill", "brewer", "gambling", "casino", "tobacco", "mortgage",
+                        "credit services", "adult", "reit—mortgage")
+          def info_line(sym):
+              """📊 حجم ×N | متاح XM | VWAP | السوق 🟢/🔴 | 🕌 شرعي تقريبي"""
+              day = str(datetime.now(NY).date())
+              key = f"info_{sym}_{day}"
+              if key not in _cache:
+                  try:
+                      inf = yf_mod().Ticker(sym).info or {}
+                  except Exception:
+                      inf = {}
+                  _cache[key] = inf
+                  _cache.setdefault(f"lname_{sym}", inf.get("longName") or inf.get("shortName") or "")
+              inf = _cache[key]
+              parts = []
+              try:
+                  d = yf_mod().Ticker(sym).history(period="1d", interval="1m", prepost=True, auto_adjust=False)
+                  v = d["Volume"].fillna(0)
+                  avg = inf.get("averageDailyVolume3Month") or inf.get("averageVolume") or 0
+                  if avg and v.sum() > 0:
+                      parts.append(f"حجم ×{v.sum() / avg:.1f}")
+                  if v.sum() > 0:
+                      tp = (d["High"] + d["Low"] + d["Close"]) / 3
+                      parts.append(f"VWAP {fp(float((tp * v).sum() / v.sum()))}")
+              except Exception:
+                  pass
+              fl = inf.get("floatShares")
+              if fl:
+                  parts.append(f"متاح {fl / 1e6:.1f}M")
+              mk = _cache.get("iwm")
+              if not mk or time.time() - mk[0] > 300:
+                  try:
+                      fi = yf_mod().Ticker("IWM").fast_info
+                      ch = (float(fi["last_price"]) / float(fi["previous_close"]) - 1) * 100
+                      mk = (time.time(), ch); _cache["iwm"] = mk
+                  except Exception:
+                      mk = None
+              if mk:
+                  parts.append(("السوق 🟢" if mk[1] > 0.3 else "السوق 🔴" if mk[1] < -0.3 else "السوق ⚪") + f" {mk[1]:+.1f}%")
+              ind = (inf.get("industry") or "").lower()
+              px_ = inf.get("currentPrice") or inf.get("regularMarketPrice") or 0
+              debt = inf.get("totalDebt")
+              mcap = max([x for x in (inf.get("marketCap"), px_ * (inf.get("sharesOutstanding") or 0),
+                                      px_ * (inf.get("impliedSharesOutstanding") or 0)) if x] or [0])
+              if any(w in ind for w in _HARAM_IND):
+                  parts.append(f"⚠️ نشاط: {inf.get('industry')}")
+              elif (inf.get("financialCurrency") or "USD") != (inf.get("currency") or "USD"):
+                  parts.append("🕌 ❓ تأكد من عوائد")          # القوائم المالية بعملة ثانية — الحسبة ما تصح
+              elif debt is not None and mcap:
+                  r = debt / mcap * 100
+                  parts.append("🕌 شرعي تقريبي" if r < 30 else f"⚠️ الدين {r:.0f}% من القيمة")
+              else:
+                  parts.append("🕌 ❓ ما عرفنا")
+              return "📊 " + " | ".join(parts) if parts else ""
+          def yf_mod():
+              import yfinance
+              return yfinance
           def send(title, message, click=None, priority=4, tags=None, actions=None):
+              if INFO_LINE and click and "tradingview" in click and title[:1] in "🔻🧱⚡📰🚀🔨🟩":
+                  try:
+                      _sy = urllib.parse.unquote(urllib.parse.parse_qs(urllib.parse.urlparse(click).query).get("symbol", [""])[0]).split(":")[-1]
+                      il = info_line(_sy)
+                      if il:
+                          message = message + "\n" + il
+                  except Exception as e:
+                      log(f"info line failed: {e}")
               payload = {"topic": NTFY_TOPIC, "title": title, "message": message,
                          "priority": priority, "tags": ["rotating_light"] if tags is None else tags}
               if click:

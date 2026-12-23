@@ -1,0 +1,25 @@
+name: تقرير الأسبوع
+on:
+  schedule:
+    - cron: "30 21 * * 5"
+  workflow_dispatch:
+    inputs:
+      args:
+        description: "--dry للتجربة بدون إرسال"
+        default: "--dry"
+permissions:
+  actions: read
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q yfinance pandas numpy
+      - run: python tests/weekly_report.py ${{ github.event.inputs.args }}
+        env:
+          GH_TOKEN: ${{ github.token }}
