@@ -3007,7 +3007,7 @@ jobs:
               # سهم ميت = شموع منقطة (خط بدون حركة) أو دقايق ناقصة بدون تداول — نتجاهله (طلب المستخدم: ERNA)
               flat = int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum())
               span = (bar.name - prior.index[0]).total_seconds() / 60
-              if flat >= 4 or span > 20:
+              if flat >= 8 or span > 20:                     # شموع صغيرة هادية = تجميع (مقبول) | دقايق ناقصة أو كلها خطوط = سهم ميت
                   return 0
               pr = ((prior["High"] - prior["Low"]) / prior["Close"]).mean() * 100
               if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
