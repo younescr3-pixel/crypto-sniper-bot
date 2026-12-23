@@ -2938,6 +2938,7 @@ def check_ahmove(yf, state, sym, d1, now):
 LAUNCH_MODE = True     # ⚡ شمعة انطلاق دقيقة (تجربة — طلب المستخدم): بعد هدوء، شمعة خضرا 5%+ تقفل قرب قمتها
 LAUNCH_MIN = 5.0
 LAUNCH_CAP = 20
+LAUNCH_PMIN, LAUNCH_PMAX = 1.05, 3.0
 def check_launch(yf, state, sym, d1, now):
     nny = now.astimezone(NY); m = nny.hour * 60 + nny.minute
     if nny.weekday() >= 5 or not (240 <= m < 1200) or neg_today(state, sym):
@@ -2957,7 +2958,7 @@ def check_launch(yf, state, sym, d1, now):
     i = -2 if now - last_t < timedelta(seconds=60) else -1      # آخر شمعة مقفلة
     bar = d1.iloc[i]; prior = d1.iloc[i - 10:i]
     o, h, l, c = (float(bar[x]) for x in ("Open", "High", "Low", "Close"))
-    if o <= 0 or c > MAX_PRICE or len(prior) < 8:   # أي سهم تحت 5$ (طلب المستخدم)
+    if o <= 0 or not (LAUNCH_PMIN <= c <= LAUNCH_PMAX) or len(prior) < 8:   # ⚡ من 1.05 لين 3$ بس (طلب المستخدم 23/12)
         return 0
     pcl = float(prior["Close"].iloc[-1])
     body = max(c / o - 1, c / pcl - 1 if pcl > 0 else 0) * 100   # الجسم أو القفزة من إغلاق الشمعة اللي قبلها (فجوة) — مثل صورة المستخدم
