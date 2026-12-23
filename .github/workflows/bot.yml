@@ -2998,7 +2998,7 @@ jobs:
           LAUNCH_MODE = True     # ⚡ شمعة انطلاق دقيقة (تجربة — طلب المستخدم): بعد هدوء، شمعة خضرا 5%+ تقفل قرب قمتها
           LAUNCH_MIN = 5.0
           LAUNCH_CAP = 20
-          LAUNCH_PMIN, LAUNCH_PMAX = 1.05, 3.5
+          LAUNCH_PMIN, LAUNCH_PMAX = 1.05, 5.0
           def check_launch(yf, state, sym, d1, now):
               nny = now.astimezone(NY); m = nny.hour * 60 + nny.minute
               if nny.weekday() >= 5 or not (240 <= m < 1200):
@@ -3033,7 +3033,8 @@ jobs:
                   # سهم ميت = شموع منقطة (خط بدون حركة) أو دقايق ناقصة بدون تداول — نتجاهله (طلب المستخدم: ERNA)
                   flat = int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum())
                   span = (bar.name - prior.index[0]).total_seconds() / 60
-                  if flat >= 8 or span > 20:                     # شموع صغيرة هادية = تجميع (مقبول) | دقايق ناقصة أو كلها خطوط = سهم ميت
+                  ext = not (570 <= m < 960)                     # برا السوق: التداول متقطع طبيعي (CMRC 24/12)
+                  if flat >= 8 or span > (240 if ext else 20):   # شموع صغيرة هادية = تجميع (مقبول) | دقايق ناقصة أو كلها خطوط = سهم ميت
                       continue
                   pr = ((prior["High"] - prior["Low"]) / prior["Close"]).mean() * 100
                   if pr > 1.5 or float(prior["High"].max()) > o * 1.03:
