@@ -271,6 +271,8 @@ def info_line(sym):
     debt, mcap = inf.get("totalDebt"), inf.get("marketCap")
     if any(w in ind for w in _HARAM_IND):
         parts.append(f"⚠️ نشاط: {inf.get('industry')}")
+    elif (inf.get("financialCurrency") or "USD") != (inf.get("currency") or "USD"):
+        parts.append("🕌 ❓ تأكد من عوائد")          # القوائم المالية بعملة ثانية — الحسبة ما تصح
     elif debt is not None and mcap:
         r = debt / mcap * 100
         parts.append("🕌 شرعي تقريبي" if r < 30 else f"⚠️ الدين {r:.0f}% من القيمة")
