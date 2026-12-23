@@ -3001,8 +3001,9 @@ jobs:
               o, h, l, c = (float(bar[x]) for x in ("Open", "High", "Low", "Close"))
               if o <= 0 or c > MAX_PRICE or len(prior) < 8:   # أي سهم تحت 5$ (طلب المستخدم)
                   return 0
-              body = (c / o - 1) * 100
-              if body < LAUNCH_MIN or (h - c) > 0.25 * (h - l):
+              pcl = float(prior["Close"].iloc[-1])
+              body = max(c / o - 1, c / pcl - 1 if pcl > 0 else 0) * 100   # الجسم أو القفزة من إغلاق الشمعة اللي قبلها (فجوة) — مثل صورة المستخدم
+              if c <= o or body < LAUNCH_MIN or (h - c) > 0.25 * max(h - min(l, pcl), 1e-9):
                   return 0                                    # لازم 5%+ وتقفل قرب قمتها
               # سهم ميت = شموع منقطة (خط بدون حركة) أو دقايق ناقصة بدون تداول — نتجاهله (طلب المستخدم: ERNA)
               flat = int(((prior["High"] - prior["Low"]) <= prior["Close"] * 0.001).sum())
@@ -3055,6 +3056,7 @@ jobs:
               with _lock:
                   st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
                   state["watch"][sym] = time.time()
+              o = min(o, pcl) if pcl > 0 else o           # بداية الحركة = أقل من الافتتاح أو إغلاق اللي قبلها (فجوة)
               hgt = c - o
               ent = (o + c) / 2                               # الدخول على نص جسم الشمعة (ترجيع) بدل ملاحقة القمة
               stop = max(o * 0.995, ent * (1 - MAX_STOP / 100))
