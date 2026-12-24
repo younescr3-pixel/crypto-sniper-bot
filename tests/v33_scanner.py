@@ -2377,13 +2377,15 @@ def check_demand(yf, state, sym, d1, now):
     if not (MIN_PRICE <= pc <= MAX_PRICE):
         return 0
     hi_t = tday["High"].idxmax(); hi = float(tday["High"].max())
-    if hi < pc * (1 + DEM_MIN_RUN / 100):
+    _bf = tday[tday.index < hi_t]
+    base0 = min(pc, float(_bf["Low"].min()) if len(_bf) else pc)
+    if hi < base0 * (1 + DEM_MIN_RUN / 100):          # الطلعة من القاع قبلها (مو بس من إغلاق أمس) — GPRO 24/12
         return 0
     if len(tday) < DEM_MIN_BARS:
         return 0                                   # سهم ميت (صفقات قليلة اليوم) — مو طيران حقيقي
     long_base_days(yf, sym, 1.0)
     dd = _cache.get(f"daily_{sym}_{nny.date()}")
-    if (dd is None or dd.empty or hi <= float(dd["High"].iloc[-BRK_DAYS:].max())) and hi < pc * 1.4:
+    if (dd is None or dd.empty or hi <= float(dd["High"].iloc[-BRK_DAYS:].max())) and hi < base0 * 1.4:
         return 0                                   # لازم الطيران يكسر قمة آخر 5 أيام — مو تذبذب عادي
     before, after = tday[tday.index < hi_t], tday[tday.index > hi_t]
     if len(after) < 5 or (tday.index[-1] - hi_t) < pd.Timedelta(minutes=10):
@@ -2394,7 +2396,7 @@ def check_demand(yf, state, sym, d1, now):
     if float(after["Low"].min()) <= stop:
         return 0
     lok, dol, rv = high_liquidity(yf, sym, tday, now)
-    if not lok or not clean_candles(tday[tday.index <= hi_t]):
+    if not lok or (dol < 5_000_000 and not clean_candles(tday[tday.index <= hi_t])):   # سيولة 5M$+ تكفي (XRX 24/12)
         return 0                                   # الطلعة لازم شموع واضحة قوية (مو منقطة)
     w = tday[tday.index >= tday.index[-1] - pd.Timedelta(minutes=15)]
     if len(w) < 10 or float(((w["High"] - w["Low"]) / w["Close"] < 0.002).mean()) > CLEAN_MAX_DASH:
