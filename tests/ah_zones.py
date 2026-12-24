@@ -37,7 +37,7 @@ rows.sort()
 if "--each" in sys.argv or True:
     for o, sym, txt in rows:
         if o >= 5: continue
-        tv = f"https://www.tradingview.com/chart/?symbol={sym}&interval=3"
+        tv = f"https://www.tradingview.com/chart/?symbol={sym}&interval=15"
         body = {"topic": "YOUNES17", "title": f"🔻 {sym} — منطقة الطلب", "message": txt, "priority": 4, "tags": [], "click": tv,
                 "actions": [{"action": "view", "label": "تردينق فيو", "url": tv},
                             {"action": "view", "label": "عوائد", "url": "shortcuts://run-shortcut?name=%D8%B9%D9%88%D8%A7%D8%A6%D8%AF"},

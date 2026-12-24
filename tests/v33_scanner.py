@@ -369,7 +369,7 @@ def remember(q):
         _exch[q["symbol"]] = ex
 def chart(sym):
     full = f"{_exch[sym]}:{sym}" if sym in _exch else sym
-    return f"https://www.tradingview.com/chart/?symbol={urllib.parse.quote(full)}&interval=3"
+    return f"https://www.tradingview.com/chart/?symbol={urllib.parse.quote(full)}&interval=15"
 def session(now):
     et = now.astimezone(NY)
     if et.weekday() >= 5:

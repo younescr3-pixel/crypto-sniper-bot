@@ -31,6 +31,6 @@ for sym in sys.argv[1:]:
     msg += f"\n🕒 {datetime.now(timezone(timedelta(hours=3))).strftime('%H:%M')} الرياض"
     print(sym, "\n" + msg + "\n")
     req = urllib.request.Request("https://ntfy.sh", data=json.dumps({"topic": "YOUNES17", "title": f"📍 {sym} — طرف الذيل المتوقع",
-          "message": msg, "priority": 4, "tags": [], "click": f"https://www.tradingview.com/chart/?symbol={sym}&interval=3"}).encode(),
+          "message": msg, "priority": 4, "tags": [], "click": f"https://www.tradingview.com/chart/?symbol={sym}&interval=15"}).encode(),
           headers={"Content-Type": "application/json"})
     urllib.request.urlopen(req, timeout=20)
