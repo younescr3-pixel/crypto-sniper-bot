@@ -3823,8 +3823,9 @@ def check_ah(yf, state, sym, d1, now):
     ]), click=chart(sym), priority=5, tags=["city_sunset"])
     return 1
 def check_pine(yf, state, sym, d1, now):
-    if only_win():                                  # اليوم: 🧱 بس من هنا (🔻 يجي من check_demand)
-        return check_supwick(yf, state, sym, d1, now) if SW_MODE else 0
+    if only_win():                                  # يوم الإشارات الرابحة: 🔻 + 🧱 بس
+        return (check_demand(yf, state, sym, d1, now) if DEM_MODE else 0) + \
+               (check_supwick(yf, state, sym, d1, now) if SW_MODE else 0)
     if session(now) == "بعد الإغلاق":                # بعد 12 الليل: بداية الحركة ⚡ بس، وكل التنبيهات الثانية توقف
         return check_launch(yf, state, sym, d1, now) if LAUNCH_MODE else 0
     if CAND_MODE or LIQ_MODE:
