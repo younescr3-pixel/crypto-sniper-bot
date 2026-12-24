@@ -10,7 +10,7 @@ d.index = d.index.tz_convert("UTC")
 from collections import Counter
 C = Counter()
 for k in range(0, 60, 2):
-    now = pd.Timestamp("2026-12-24 14:30:30", tz="UTC") + timedelta(minutes=k)
+    now = pd.Timestamp(sys.argv[2] if len(sys.argv) > 2 else "2026-12-24 14:30:30", tz="UTC") + timedelta(minutes=k)
     last = [None]
     def tr(frame, ev, arg):
         if ev == "line": last[0] = frame.f_lineno
