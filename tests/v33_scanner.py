@@ -738,7 +738,7 @@ def news_confirm(yf, state):
 def news_loop(yf, state, stop_at):
     while time.time() < stop_at:
         t0 = time.time()
-        if session_name() == "بعد الإغلاق":           # بعد 12 الليل: الأخبار توقف (⚡ بس)
+        if session_name() == "بعد الإغلاق" or only_win():   # بعد 12 الليل أو يوم الإشارات الرابحة: الأخبار توقف
             time.sleep(60)
             continue
         with _lock:
@@ -2953,6 +2953,9 @@ def check_ahmove(yf, state, sym, d1, now):
         f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — أفتر ماركت",
     ]), click=chart(sym), priority=4, tags=["city_sunset"])
     return 1
+ONLY_WIN_DAYS = {"2026-12-24"}   # 🔻+🧱 بس (الإشارات اللي كسبت) — طلب المستخدم لليوم بس
+def only_win():
+    return str(datetime.now(NY).date()) in ONLY_WIN_DAYS
 LAUNCH_MODE = True     # ⚡ شمعة انطلاق دقيقة (تجربة — طلب المستخدم): بعد هدوء، شمعة خضرا 5%+ تقفل قرب قمتها
 LAUNCH_MIN = 5.0
 LAUNCH_CAP = 20
@@ -3795,6 +3798,8 @@ def check_ah(yf, state, sym, d1, now):
     ]), click=chart(sym), priority=5, tags=["city_sunset"])
     return 1
 def check_pine(yf, state, sym, d1, now):
+    if only_win():                                  # اليوم: 🧱 بس من هنا (🔻 يجي من check_demand)
+        return check_supwick(yf, state, sym, d1, now) if SW_MODE else 0
     if session(now) == "بعد الإغلاق":                # بعد 12 الليل: بداية الحركة ⚡ بس، وكل التنبيهات الثانية توقف
         return check_launch(yf, state, sym, d1, now) if LAUNCH_MODE else 0
     if CAND_MODE or LIQ_MODE:
