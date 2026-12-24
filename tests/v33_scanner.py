@@ -427,6 +427,7 @@ def broad_list(yf):
                     break
         except Exception as e:
             log(f"broad list failed: {e}")
+            yahoo_reset()
         if syms:
             break
     if syms:
@@ -447,10 +448,13 @@ def fast_screen(yf, state):
                       Q("gt", ["dayvolume", 50_000])])
         quotes = yf.screen(q, size=100, sortField="percentchange", sortAsc=False).get("quotes", [])
     except Exception as e:
-        log(f"fast screen failed: {e} — نجرب ألباكا")
-        quotes = alpaca_movers()                    # احتياط: ياهو يرفض (401 Invalid Crumb)
-        if not quotes:
-            return
+        log(f"fast screen failed: {e} — نجدد مفتاح ياهو ونجرب ألباكا")
+        yahoo_reset()
+        quotes = []
+    have = {x.get("symbol") for x in quotes}
+    quotes += [x for x in alpaca_movers() if x["symbol"] not in have]   # ألباكا دايماً مع ياهو (ما نعتمد على ياهو لحاله)
+    if not quotes:
+        return
     added = 0
     for x in quotes:
         remember(x)
@@ -460,6 +464,22 @@ def fast_screen(yf, state):
             state["hot"][sym] = time.time()
     if added:
         log(f"fast screen: {added} new movers")
+def yahoo_reset():
+    """ياهو يرفض بـ401 Invalid Crumb: نمسح الكوكي والمفتاح عشان يطلب جديد"""
+    try:
+        from yfinance.data import YfData
+        yd = YfData()
+        for a in ("_crumb", "_cookie"):
+            if hasattr(yd, a):
+                setattr(yd, a, None)
+        if hasattr(yd, "_set_session"):
+            try:
+                import requests
+                yd._set_session(requests.Session())
+            except Exception:
+                pass
+    except Exception as e:
+        log(f"yahoo reset failed: {e}")
 def alpaca_movers():
     if not os.getenv("ALPACA_KEY"):
         return []
