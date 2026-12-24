@@ -3020,7 +3020,7 @@ jobs:
                   f"🕒 {datetime.now(RIYADH).strftime('%H:%M')} بتوقيت الرياض — أفتر ماركت",
               ]), click=chart(sym), priority=4, tags=["city_sunset"])
               return 1
-          ONLY_WIN_DAYS = {"2026-12-24"}   # 🔻+🧱 بس (الإشارات اللي كسبت) — طلب المستخدم لليوم بس
+          ONLY_WIN_DAYS = set()   # 🔻+🧱 بس (الإشارات اللي كسبت) — طلب المستخدم لليوم بس
           def only_win():
               return str(datetime.now(NY).date()) in ONLY_WIN_DAYS
           LAUNCH_MODE = True     # ⚡ شمعة انطلاق دقيقة (تجربة — طلب المستخدم): بعد هدوء، شمعة خضرا 5%+ تقفل قرب قمتها
