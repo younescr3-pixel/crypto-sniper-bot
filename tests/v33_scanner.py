@@ -2493,21 +2493,24 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
     if len(b) < RED3_N + (1 if i == -2 else 0):
         return 0
     closed = b.iloc[:len(b) + i + 1]
+    p = float(tday["Close"].iloc[-1])
+    l1, l2, l3 = hi - 0.382 * rng, hi - 0.5 * rng, hi - 0.618 * rng
+    cheap_, stop_ = max(l2, l1 * 0.96), max(l3 * 0.995, l1 * (1 - MAX_STOP / 100))
+    near = stop_ < p and cheap_ * 0.99 <= p <= l1 * 1.03   # داخل المنطقة أو على بابها (XRX/GPRO 24/12) — نرسل بدون شرط الشموع الحمرا
     k = 0                                          # كم شمعة حمراء متتالية في الآخر
     while k < min(RED3_N, len(closed)) and float(closed["Close"].iloc[-1 - k]) < float(closed["Open"].iloc[-1 - k]):
         k += 1
-    if k == 0:
-        return 0
-    drop = (float(closed["Close"].iloc[-1]) / float(closed["Open"].iloc[-k]) - 1) * 100
-    if not (k >= RED3_N or drop <= -RED_FAST_DROP):
-        return 0                                   # 3 شموع حمراء، أو شمعة/شمعتين نزلوا بقوة
-    bt = b.index[i]
-    if pd.Timestamp(nny) - (bt + pd.Timedelta(minutes=BAR_MIN)) > pd.Timedelta(minutes=4):
-        return 0
-    p = float(tday["Close"].iloc[-1])
-    l1, l2, l3 = hi - 0.382 * rng, hi - 0.5 * rng, hi - 0.618 * rng
-    if not (l1 < p <= l1 * 1.12):
-        return 0                                   # لازم يكون فوق المنطقة ورايح لها (مو بعيد ومو داخلها)
+    if not near:
+        if k == 0:
+            return 0
+        drop = (float(closed["Close"].iloc[-1]) / float(closed["Open"].iloc[-k]) - 1) * 100
+        if not (k >= RED3_N or drop <= -RED_FAST_DROP):
+            return 0                               # 3 شموع حمراء، أو شمعة/شمعتين نزلوا بقوة
+        bt = b.index[i]
+        if pd.Timestamp(nny) - (bt + pd.Timedelta(minutes=BAR_MIN)) > pd.Timedelta(minutes=4):
+            return 0
+        if not (l1 < p <= l1 * 1.12):
+            return 0                               # لازم يكون فوق المنطقة ورايح لها
     rd = state["hunter"].setdefault("red3", {})
     rec = rd.get(sym)
     if rec and rec.get("day") != str(nny.date()):
@@ -2521,7 +2524,7 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
     find_exchange(yf, sym)
     sl = max(l3 * 0.995, l1 * (1 - MAX_STOP / 100))  # تحت 61.8% بشوي — وبالكثير 7%
     if COMPACT:
-        title, body = compact(sym, f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3), kind="🔻 نازل لمنطقة الطلب")
+        title, body = compact(sym, ("📍 داخل المنطقة الحين • " if p <= l1 * 1.005 else "") + f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3), kind="🔻 نازل لمنطقة الطلب")
         send(title, body, click=chart(sym), priority=5, tags=[])
         return 1
     send(f"🔻 {sym} نازل للطلب — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
