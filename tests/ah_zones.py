@@ -32,7 +32,7 @@ for sym in [a for a in sys.argv[1:] if not a.startswith("--")]:
     elif px > e: s, o = ("🔻 نازل — بعيد شوي عن المنطقة" if falling else "⏳ فوق المنطقة — انتظر الترجيع"), 2
     elif tlo <= e: s, o = "✅ لمس المنطقة وارتد" if px > e else "⚠️ تحت المنطقة وفوق الوقف", 3
     else: s, o = "⚠️ تحت المنطقة وفوق الوقف", 4
-    rows.append((o, sym, f"{sym} الحين {fp(px)} | طار {fp(base)}←{fp(hi)} (+{(hi/base-1)*100:.0f}%)\n   {s}\n   📍 منطقة الطلب {fp(ch)}–{fp(e)} | 🛑 {fp(st)} | 🎯 {fp(t1)} | {fp(t2)} | {fp(t3)}"))
+    rows.append((o, sym, f"{s}\n🚀 طار {fp(base)} ← {fp(hi)} (+{(hi/base-1)*100:.0f}%) | الحين {fp(px)}\n📍 طرف الذيل المتوقع: {fp(ch)} – {fp(e)}\n🛒 ادخل {fp(e)} | أرخص {fp(ch)}\n🛑 وقف {fp(st)}\n🎯 {fp(t1)} | {fp(t2)} | {fp(t3)}"))
 rows.sort()
 if "--each" in sys.argv or True:
     for o, sym, txt in rows:
