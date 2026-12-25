@@ -4,8 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import numpy as np, pandas as pd
 H = {"APCA-API-KEY-ID": os.environ["ALPACA_KEY"], "APCA-API-SECRET-KEY": os.environ["ALPACA_SECRET"]}
-NDAYS = int(os.environ.get("NDAYS", "30"))
-WS = (60, 120, 180, 240, 300, 360)
+NDAYS = int(os.environ.get("NDAYS", "60"))
+WS = (360, 960, 1920, 2880, 4800, 9600)   # 6 ساعات ثم 1، 2، 3، 5، 10 أيام تداول
 _l = threading.Lock(); _next = [0.0]
 def log(*a): print(*a, flush=True)
 def get(url, p):
@@ -59,7 +59,7 @@ def work(sym, bs, days):
     for i in np.flatnonzero((body >= 0.03) & (c > o)):
         if i < 12 or i + 2 >= len(c) or dd[i] < 2: continue
         pcl = c[i - 1]
-        if not 1.05 <= pcl <= 3.5 or c[i] * v[i] < 5000 or c[i] <= h[i - 10:i].max(): continue
+        if not 1.0 <= pcl <= 3.0 or c[i] * v[i] < 5000 or c[i] <= h[i - 10:i].max(): continue
         r = dict(sym=sym, t=t[i].strftime("%Y-%m-%d %H:%M"), day=int(dd[i]), m=int(mn[i]), o=o[i], h=h[i], l=l[i], c=c[i], v=v[i], pcl=pcl, body=body[i] * 100)
         # ===== الشرط الحالي في البوت (check_launch) =====
         P = slice(i - 10, i); ph = h[P].max(); ext = not 570 <= mn[i] < 960
@@ -73,11 +73,11 @@ def work(sym, bs, days):
             n = i - j; r[k + "n"] = n
             if n < 6 or tm[j] > tm[i] - W * .8: r[k + "rng"] = np.nan; continue
             hi, lo = h[j:i].max(), l[j:i].min(); mid = tm[i] - W / 2; q = np.searchsorted(tm, mid)
-            r[k + "rng"] = (hi / lo - 1) * 100; r[k + "hi"] = hi; r[k + "lo"] = lo
+            r[k + "rng"] = (hi / lo - 1) * 100; r[k + "hi"] = hi; r[k + "qr"] = (np.quantile(c[j:i], .99) / np.quantile(c[j:i], .01) - 1) * 100; r[k + "q99"] = np.quantile(c[j:i], .99); r[k + "lo"] = lo
             r[k + "drift"] = (np.median(c[max(j, i - max(3, n // 5)):i]) / np.median(c[j:j + max(3, n // 5)]) - 1) * 100
             r[k + "lows"] = (l[q:i].min() / l[j:q].min() - 1) * 100 if j < q < i else np.nan
             r[k + "vpm"] = v[j:i].sum() / W
-            for B in (120, 360, 960):                 # وش كان قبل التجميع
+            for B in (960, 2880, 4800):                 # وش كان قبل التجميع
                 g = np.searchsorted(tm, tm[j] - B)
                 r[f"{k}pre{B}"] = (np.median(c[j:i]) / h[g:j].max() - 1) * 100 if j - g >= 3 else np.nan
         # ===== وش صار بعدها (نفس اليوم) =====
@@ -104,7 +104,7 @@ al = sorted({b["t"][:10] for x in D.values() for b in x})[-NDAYS:]; days = {x: i
 U = []
 for k, x in D.items():
     x = [b for b in x if b["t"][:10] in days]
-    if len(x) >= 5 and np.mean([b["v"] for b in x]) >= 100000 and any(b["l"] <= 3.6 and b["h"] >= 1.05 for b in x): U.append(k)
+    if len(x) >= 5 and np.mean([b["v"] for b in x]) >= 100000 and any(b["l"] <= 3.05 and b["h"] >= 1.0 for b in x): U.append(k)
 U.sort(); log("days", al[0], al[-1], len(al), "universe", len(U), f"{time.time()-t0:.0f}s")
 def job(k):
     b = bars(U[k:k + 25], "1Min", al[0] + "T00:00:00Z", e); out = []; n = 0
@@ -115,5 +115,5 @@ with ThreadPoolExecutor(4) as ex:
     for q, (r, n) in enumerate(ex.map(job, range(0, len(U), 25))):
         R += r; N += n
         if q % 10 == 0: log(q, len(R), N, f"{time.time()-t0:.0f}s")
-X = pd.DataFrame(R); X.round(4).to_csv("base_events.csv.gz", index=False)
+X = pd.DataFrame(R); X.round(4).to_csv("base_days.csv.gz", index=False)
 log("events", len(X), "bars", N, "current rule", int(X.cur.sum()), f"{time.time()-t0:.0f}s")
