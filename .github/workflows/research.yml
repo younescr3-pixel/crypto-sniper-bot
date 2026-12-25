@@ -1,33 +1,28 @@
-name: بحث الأسهم اللي طارت 100%
+name: تجربة التجميع على أيام سابقة
 
 on:
   workflow_dispatch:
-    inputs:
-      run_x:
-        description: "أعلى سعر ÷ إغلاق أمس"
-        default: "2.0"
-      period:
-        description: "المدة"
-        default: "2y"
+
+permissions:
+  contents: write
 
 jobs:
   research:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -q yfinance pandas numpy
-      - run: python tests/weekly_research.py
+      - run: pip install -q pandas numpy
+      - run: python -u tests/base_backtest.py 2>&1 | tee base_log.txt
+        shell: bash
         env:
           ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
           ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
-          RUN_X: ${{ github.event.inputs.run_x }}
-          PERIOD: ${{ github.event.inputs.period }}
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: runners
-          path: runners_*.csv
+      - if: always()
+        run: |
+          git config user.name bot; git config user.email bot@users.noreply.github.com
+          git add -f base_log.txt; [ -f base_events.csv.gz ] && git add -f base_events.csv.gz
+          git commit -qm "نتائج التجربة"; git push
