@@ -9,6 +9,7 @@ def get(u,p):
             if r.status_code==429: time.sleep(3); continue
             break
         j=r.json()
+        if not r.ok: print("LP ERR",r.status_code,str(j)[:150])
         for k,v in (j.get("bars") or {}).items(): out.setdefault(k,[]).extend(v)
         if not j.get("next_page_token"): return out
         p["page_token"]=j["next_page_token"]
@@ -17,8 +18,8 @@ syms=[x["symbol"] for x in a if x.get("tradable") and x["exchange"] in("NASDAQ",
 print("LP assets",len(syms))
 # daily closes for price filter
 dc={}
-for i in range(0,len(syms),1000):
-    b=get(f"{D}/bars",{"symbols":",".join(syms[i:i+1000]),"timeframe":"1Day","start":"2026-12-10","end":"2026-12-29","feed":"sip","limit":10000,"adjustment":"raw"})
+for i in range(0,len(syms),200):
+    b=get(f"{D}/bars",{"symbols":",".join(syms[i:i+200]),"timeframe":"1Day","start":"2026-12-10","end":"2026-12-29","feed":"sip","limit":10000,"adjustment":"raw"})
     for k,v in b.items(): dc[k]={x["t"][:10]:x for x in v}
 uni=[s for s,v in dc.items() if any(0.8<=x["c"]<=6 for x in v.values())]
 print("LP universe",len(uni))
@@ -36,8 +37,8 @@ for d0,d1 in nights:
     en=st_[:10]+"T09:00:00Z"
     uni_n=[u for u in uni if any(0.8<=x["c"]<=6 for k,x in dc[u].items() if k<st_[:10])]
     nb={}
-    for i in range(0,len(uni_n),300):
-        nb.update(get(f"{D}/bars",{"symbols":",".join(uni_n[i:i+300]),"timeframe":"1Min","start":st_,"end":en,"feed":"boats","limit":10000}))
+    for i in range(0,len(uni_n),100):
+        nb.update(get(f"{D}/bars",{"symbols":",".join(uni_n[i:i+100]),"timeframe":"1Min","start":st_,"end":en,"feed":"boats","limit":10000}))
     hits=[]
     for sy,bars in nb.items():
         pc=[x for k,x in dc[sy].items() if k<st_[:10]]
