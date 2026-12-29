@@ -2567,10 +2567,12 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
     rec = rd.get(sym)
     if rec and rec.get("day") != str(nny.date()):
         rec = None
+    if rec and hi > rec.get("hi", hi) * 1.01:
+        rec = None                                 # قمة جديدة = منطقة طلب جديدة: العدّ يبدأ من جديد (SEED 29/12)
     if tn > RED3_MAX or (rec and (rec["n"] >= RED3_MAX or rec.get("tn", 0) >= tn)):
         return 0                                   # تنبيه واحد لكل رجوع
     with _lock:
-        rd[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time(), "tn": tn,
+        rd[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time(), "tn": tn, "hi": hi,
                    "lv": [l1, max(l2, l1 * 0.96), max(l3 * 0.995, l1 * (1 - MAX_STOP / 100)), t1, t2, t3]}
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
