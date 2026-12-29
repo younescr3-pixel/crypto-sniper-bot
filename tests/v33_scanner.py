@@ -303,7 +303,44 @@ def info_line(sym):
 def yf_mod():
     import yfinance
     return yfinance
+SUB1_HELD = {}         # 🔻 تحت 1$ انحفظت خارج السوق — تنرسل في قائمة 5:25 العصر
+SUB1_LIST_AT = (9, 25)  # 9:25 نيويورك = 5:25 العصر الرياض
+def _sub1_blocked(title):
+    """تحت 1$ خارج وقت السوق الرسمي: عوائد ما تسمح — ما نرسل (طلب المستخدم 29/12)"""
+    if title[:1] not in "🔻🧱⚡📰🚀🔨🟩":
+        return False
+    m_ = re.search(r"ادخل\s*([0-9]*\.?[0-9]+)", title)
+    if not m_ or float(m_.group(1)) >= 1:
+        return False
+    n_ = datetime.now(NY); mm = n_.hour * 60 + n_.minute
+    return not (570 <= mm < 960)
+def latest_iex(syms):
+    try:
+        req = urllib.request.Request("https://data.alpaca.markets/v2/stocks/trades/latest?" + urllib.parse.urlencode({"symbols": ",".join(syms), "feed": "iex"}),
+                                     headers={"APCA-API-KEY-ID": ALPACA_KEY, "APCA-API-SECRET-KEY": ALPACA_SECRET})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return {k: float(v["p"]) for k, v in json.loads(r.read().decode()).get("trades", {}).items()}
+    except Exception as e:
+        log(f"latest iex failed: {e}")
+        return {}
+def send_sub1_list():
+    today_ = str(datetime.now(NY).date())
+    rows = {k: v for k, v in SUB1_HELD.items() if v["day"] == today_}
+    if not rows:
+        return
+    px = latest_iex(list(rows))
+    L = []
+    for sym, v in rows.items():
+        p_ = px.get(sym)
+        if p_ is None or p_ <= v["sl"] or p_ > v["l1"] * 1.10:
+            continue                               # انكسر الوقف أو ارتد وطار — لا تلحقه
+        L.append(f"{v['tag']} {sym} | الحين {fp(p_)} | ادخل {fp(v['l1'])} | أرخص {fp(v['cheap'])} | وقف {fp(v['sl'])} | 🎯 {fp(v['tg'][0])} | {fp(v['tg'][1])}")
+    if L:
+        send("🔔 تحت 1$ — حط أوامرك قبل الافتتاح", "نزلت لمنطقة الطلب في البري — أوامر محددة في عوائد، وفرق سنت واحد بس\n" + "\n".join(L), priority=4, tags=[])
 def send(title, message, click=None, priority=4, tags=None, actions=None):
+    if _sub1_blocked(title):
+        log(f"تحت 1$ خارج السوق — ما انرسل: {title}")
+        return
     if INFO_LINE and click and "tradingview" in click and title[:1] in "🔻🧱⚡📰🚀🔨🟩":
         try:
             _sy = urllib.parse.unquote(urllib.parse.parse_qs(urllib.parse.urlparse(click).query).get("symbol", [""])[0]).split(":")[-1]
@@ -2482,7 +2519,7 @@ def trade_lines(story, wick, orders, stop, tg):
     L.append(SEP)
     return L
 RED3_N = 3            # 🔻 3 شموع 3د حمراء متتالية بعد الطلعة، رايحة لمنطقة الطلب
-RED3_MAX = 2
+RED3_MAX = 3   # 🔻 لين الرجوع الثالث (إحصائية 3 أشهر: الثاني والثالث نجاح 67%)
 RED_FAST_DROP = 4.0   # أو شمعة/شمعتين حمراء نزلت 4%+
 def neg_today(state, sym):
     return NEG_BLOCK and state.get("neg", {}).get(sym) == str(datetime.now(NY).date())
@@ -2513,20 +2550,37 @@ def check_red3(yf, state, sym, tday, nny, pc, hi, rng, t1, t2, t3, dol, rv, tail
             return 0
         if not (l1 < p <= l1 * 1.12):
             return 0                               # لازم يكون فوق المنطقة ورايح لها
+    # 🥇/⭐ رقم الرجوع للمنطقة: كل لمسة لـ 38.2% ثم ارتداد +5% فوقها = رجوع مكتمل (طلب المستخدم 29/12)
+    touches, armed = 0, True
+    for _lo, _hi in zip(tday.loc[tday.index > hi_t, "Low"].astype(float), tday.loc[tday.index > hi_t, "High"].astype(float)):
+        if armed and _lo <= l1:
+            touches += 1; armed = False
+        elif not armed and _hi >= l1 * 1.05:
+            armed = True
+    tn = touches + 1 if armed else max(touches, 1)   # رقم الرجوع اللي جاي (أو اللي هو فيه الحين)
     rd = state["hunter"].setdefault("red3", {})
     rec = rd.get(sym)
     if rec and rec.get("day") != str(nny.date()):
         rec = None
-    if rec and (rec["n"] >= RED3_MAX or time.time() - rec.get("t", 0) < 30 * 60):
-        return 0
+    if tn > RED3_MAX or (rec and (rec["n"] >= RED3_MAX or rec.get("tn", 0) >= tn)):
+        return 0                                   # تنبيه واحد لكل رجوع
     with _lock:
-        rd[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time(),
+        rd[sym] = {"day": str(nny.date()), "n": (rec["n"] + 1) if rec else 1, "t": time.time(), "tn": tn,
                    "lv": [l1, max(l2, l1 * 0.96), max(l3 * 0.995, l1 * (1 - MAX_STOP / 100)), t1, t2, t3]}
         state["watch"][sym] = time.time()
     find_exchange(yf, sym)
     sl = max(l3 * 0.995, l1 * (1 - MAX_STOP / 100))  # تحت 61.8% بشوي — وبالكثير 7%
     if COMPACT:
-        title, body = compact(sym, ("📍 داخل المنطقة الحين • " if p <= l1 * 1.005 else "") + f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3), kind="🔻 نازل لمنطقة الطلب")
+        tag = "🥇 رجوع أول" if tn == 1 else ("⭐ رجوع ثاني" if tn == 2 else "⭐ رجوع ثالث")
+        tip = ("🥇 رجوع أول — نصها تكسر المنطقة: ادخل بكمية صغيرة" if tn == 1
+               else "⭐ ارتد من المنطقة قبل ورجع — الأقوى (نجاح 67%): كميتك الكاملة، وإذا كسر الوقف اطلع فوراً")
+        title, body = compact(sym, ("📍 داخل المنطقة الحين • " if p <= l1 * 1.005 else "") + f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3),
+                              extra=tip, kind=f"🔻 نازل لمنطقة الطلب {tag}")
+        if l1 < 1 and not (570 <= nny.hour * 60 + nny.minute < 960):
+            with _lock:                            # تحت 1$ خارج السوق: عوائد ما تسمح — نحفظه لقائمة 5:25 (طلب المستخدم 29/12)
+                SUB1_HELD[sym] = {"day": str(nny.date()), "l1": l1, "cheap": max(l2, l1 * 0.96), "sl": sl, "tg": (t1, t2, t3), "tag": tag}
+            log(f"🔻 {sym} تحت 1$ خارج السوق — محفوظ لقائمة 5:25")
+            return 1
         send(title, body, click=chart(sym), priority=5, tags=[])
         return 1
     send(f"🔻 {sym} نازل للطلب — حط أوامرك | {fp(p)}", "\n".join(trade_lines(
@@ -3702,6 +3756,11 @@ def ext_lists_loop(yf, state, stop_at, save):
                     daily_summary(yf, state, today, mf, mt, lb)
                     ex[key] = str(today)
                     save()
+            # 🔔 قائمة تحت 1$ قبل الافتتاح (5:25 العصر الرياض)
+            if now.weekday() < 5 and SUB1_LIST_AT <= (now.hour, now.minute) < (9, 30) and ex.get("sub1") != str(today):
+                send_sub1_list()
+                ex["sub1"] = str(today)
+                save()
             # 🏆 أفضل 3 قبل الافتتاح
             if now.weekday() < 5 and TOP3_AT <= (now.hour, now.minute) < (9, 45) and ex.get("top3") != str(today):
                 syms = uni()
