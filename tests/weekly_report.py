@@ -49,6 +49,8 @@ for rid in runs:
         e = re.search(r"(?:ادخل|الدخول:)\s*" + num, body)
         s = re.search(r"(?:وقف|الوقف:)\s*" + num, body)
         tg = re.search(r"🎯\s*" + num + r"[^|¦]*\|\s*" + num + r"[^|¦]*\|\s*" + num, body)
+        if not tg:
+            tg = re.search(r"هدف 1:\s*" + num + r".*?هدف 2:\s*" + num + r".*?هدف 3:\s*" + num, body, re.S)
         if not (mt and ms and e and s and tg):
             continue
         vol = re.search(r"حجم ×" + num, body)

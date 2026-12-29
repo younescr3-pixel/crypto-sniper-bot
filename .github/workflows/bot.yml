@@ -2526,16 +2526,21 @@ jobs:
               "🔨": "ℹ️ شمعة ارتداد داخل منطقة الطلب — تأكيد إن الارتداد بدأ",
               "🟩": "ℹ️ شمعة ابتلاعية داخل منطقة الطلب — تأكيد إن الارتداد بدأ",
           }
-          def compact(sym, why, entry, cheap, stop, tg, extra=None, kind="🛒"):
+          def compact(sym, why, entry, cheap, stop, tg, extra=None, kind="🛒", orders=None):
               """يرجع (العنوان، النص) — نفس الشكل لكل تنبيهات الدخول"""
               nny = datetime.now(NY); m = nny.hour * 60 + nny.minute
               regular = 570 <= m < 960
               pc_ = lambda x: f"{(x / entry - 1) * 100:+.0f}%"
               title = f"{kind} | {sym} | ادخل {fp(entry)} | وقف {fp(stop)}"   # نوع التنبيه في العنوان (طلب المستخدم)
               info = ALERT_INFO.get(kind[:1])
-              body = ([info] if info else []) + [f"🛒 ادخل {fp(entry)}" + (f" | أرخص {fp(cheap)}" if cheap and cheap < entry * 0.995 else ""),
+              if orders:   # 🔻 مرتب: أوامر بنسب التنفيذ + أهداف مرقمة (طلب المستخدم 29/12)
+                  body = ([info] if info else []) + [f"🛒 أمر {i + 1}: {fp(o_)} (يتنفذ {pr_}%)" + (" ← الأقرب لطرف الذيل" if pr_ == 50 else "") for i, (o_, pr_) in enumerate(orders)] + [
+                      f"🛑 وقف {fp(stop)} ({(stop / (sum(o_ for o_, _ in orders) / len(orders)) - 1) * 100:+.0f}% من متوسط الأوامر)"] + [f"🎯 هدف {i + 1}: {fp(t_)} ({pc_(t_)})" for i, t_ in enumerate(tg)]
+              else:
+                  body = ([info] if info else []) + [f"🛒 ادخل {fp(entry)}" + (f" | أرخص {fp(cheap)}" if cheap and cheap < entry * 0.995 else ""),
                       f"🛑 وقف {fp(stop)} ({pc_(stop)})",
-                      f"🎯 {fp(tg[0])} | {fp(tg[1])} | {fp(tg[2])}",
+                      f"🎯 {fp(tg[0])} | {fp(tg[1])} | {fp(tg[2])}"]
+              body += [
                       "💰 بيع ثلث عند كل هدف" if regular else "💰 بيع نص عند 🎯1 ونص عند 🎯2 (رسوم خارج السوق)",
                       f"{why} • {datetime.now(RIYADH).strftime('%H:%M')}"]
               if extra:
@@ -2618,10 +2623,10 @@ jobs:
                          else "⭐ ارتد من المنطقة قبل ورجع — الأقوى (نجاح 67%): كميتك الكاملة، وإذا كسر الوقف اطلع فوراً")
                   reg_ = 570 <= nny.hour * 60 + nny.minute < 960   # 📍 طرف الذيل: إحصائية 3 أشهر (2175 سهم) — البري ينزل أعمق من الرسمي
                   wl = [(0.382, 69), (0.5, 50), (0.618, 29)] if reg_ else [(0.5, 75), (0.667, 50), (0.786, 37)]
-                  wick_txt = "\n".join([f"📍 طرف الذيل المتوقع ({'السوق الرسمي' if reg_ else 'البري' if nny.hour < 12 else 'الأفتر'}):"] +
-                                       [f"   {fp(hi - f_ * rng)} يتنفذ {pr}%" + (" ← الأقرب لطرف الذيل" if pr == 50 else "") for f_, pr in wl])
-                  title, body = compact(sym, ("📍 داخل المنطقة الحين • " if p <= l1 * 1.005 else "") + f"طلب • طار {(hi / pc - 1) * 100:+.0f}%", l1, max(l2, l1 * 0.96), sl, (t1, t2, t3),
-                                        extra=wick_txt + "\n" + tip, kind=f"🔻 نازل لمنطقة الطلب {tag}")
+                  ords = [(hi - f_ * rng, pr) for f_, pr in wl]
+                  sl = min(sl, ords[-1][0] * 0.97)           # الوقف تحت آخر أمر (ما يصير فوق أوامرك)
+                  title, body = compact(sym, ("📍 داخل المنطقة الحين • " if p <= l1 * 1.005 else "") + f"طلب • طار {(hi / pc - 1) * 100:+.0f}% • {'السوق الرسمي' if reg_ else 'البري' if nny.hour < 12 else 'الأفتر'}",
+                                        ords[0][0], None, sl, (t1, t2, t3), extra=tip, kind=f"🔻 نازل لمنطقة الطلب {tag}", orders=ords)
                   if l1 < 1 and not (570 <= nny.hour * 60 + nny.minute < 960):
                       with _lock:                            # تحت 1$ خارج السوق: عوائد ما تسمح — نحفظه لقائمة 5:25 (طلب المستخدم 29/12)
                           SUB1_HELD[sym] = {"day": str(nny.date()), "l1": l1, "cheap": max(l2, l1 * 0.96), "sl": sl, "tg": (t1, t2, t3), "tag": tag}
