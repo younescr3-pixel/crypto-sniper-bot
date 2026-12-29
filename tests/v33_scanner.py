@@ -3047,7 +3047,7 @@ ONLY_WIN_DAYS = set()   # 🔻+🧱 بس (الإشارات اللي كسبت) �
 def only_win():
     return str(datetime.now(NY).date()) in ONLY_WIN_DAYS
 LAUNCH_MODE = True     # ⚡ شمعة انطلاق دقيقة (تجربة — طلب المستخدم): بعد هدوء، شمعة خضرا 5%+ تقفل قرب قمتها
-LAUNCH_MIN = 8.0       # ⚡ الشمعة لازم +8% أو أكثر (طلب المستخدم 29/12 — HOUR +4% ضعيف)
+LAUNCH_MIN = 5.0       # ⚡ الشمعة لازم +5% أو أكثر (رجّعناه من 8% — طلب المستخدم 30/12)
 LAUNCH_CAP = 20
 LAUNCH_PMIN, LAUNCH_PMAX = 1.05, 3.5   # سعر البداية (قبل الطلعة) — الطلعة نفسها توصل لأي سعر
 def check_launch(yf, state, sym, d1, now):
@@ -3081,7 +3081,7 @@ def check_launch(yf, state, sym, d1, now):
         body = max(c / o - 1, c / pcl - 1 if pcl > 0 else 0) * 100   # الجسم أو القفزة من إغلاق الشمعة اللي قبلها (فجوة) — مثل صورة المستخدم
         long_wick = (h - c) > 0.25 * max(h - min(l, pcl), 1e-9)   # ذيل طويل فوق: نرسل بتحذير (طلب المستخدم 23/12)
         acc_hi = float(prior["High"].max())            # سقف التجميع (الدقايق الهادية قبلها)
-        if body < LAUNCH_MIN:                           # ⚡ أقل من +8% ما يرسل (طلب المستخدم 29/12)
+        if body < LAUNCH_MIN:                           # ⚡ أقل من LAUNCH_MIN ما يرسل
             continue
         if c <= o or c < acc_hi * 1.03:                 # ⚡ تقفل مرتفعة بوضوح فوق التجميع (+3%) — طلب المستخدم 23/12
             continue                                    # لازم 5%+ وتقفل قرب قمتها
