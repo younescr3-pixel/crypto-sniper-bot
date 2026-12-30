@@ -3840,7 +3840,7 @@ jobs:
               if not n:
                   L.append("ما فيه شي قوي لين الحين")
               L += ["", "👀 للمتابعة، مو دخول | الأسعار متأخرة 15 دقيقة"]
-              top = list(dict.fromkeys(x["sym"] for x in (n[:2] + a[:3] + n[2:3])))[:3]
+              top = list(dict.fromkeys(x["sym"] for x in (n[:2] + a[:3] + n[2:3] if first else n)))[:3]
               acts = [(f"📈 {s_}", chart(s_)) for s_ in top]
               title = "🌙 ارتفعت في الأفتر والليل" if first else "🌙 جديد في التداول الليلي: " + "، ".join(x["sym"] for x in n[:4])
               send(title, "\n".join(L), click=acts[0][1] if acts else None, priority=4 if first else 3, tags=[], actions=acts or None)
