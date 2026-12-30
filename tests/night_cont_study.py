@@ -31,7 +31,8 @@ def bars(syms, tf, start, end, feed, adj="raw"):
 ny = lambda b: datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(NY)
 nowz = (datetime.now(timezone.utc) - timedelta(minutes=16)).strftime("%Y-%m-%dT%H:%M:%SZ")
 a = api("https://paper-api.alpaca.markets/v2/assets", dict(status="active", asset_class="us_equity"))
-syms = [x["symbol"] for x in a if x.get("tradable") and x["exchange"] in ("NASDAQ", "NYSE", "AMEX") and x["symbol"].isalpha()
+ONLY = ["AAPL", "CDT", "JWEL", "POAS", "SGLY", "APWC"]
+syms = [x["symbol"] for x in a if x["symbol"] in ONLY and x.get("tradable") and x["exchange"] in ("NASDAQ", "NYSE", "AMEX") and x["symbol"].isalpha()
         and not (len(x["symbol"]) == 5 and x["symbol"][-1] in "WRU")]
 ch = lambda l, n: [l[i:i + n] for i in range(0, len(l), n)]
 raw, spl = {}, {}
