@@ -3348,13 +3348,13 @@ def check_liq(yf, state, sym, d1, now):
         "", news_line(news),
     ] + tail), click=chart(sym), priority=5, tags=["droplet"])
     return 1
-def alpaca_bars(symbols, start, end, feed):
+def alpaca_bars(symbols, start, end, feed, tf="1Min"):
     """شموع دقيقة لعدة أسهم من Alpaca (مع الصفحات)"""
     out = {}
     fmt = lambda t: t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     token = None
     for _ in range(60):
-        q = {"symbols": ",".join(symbols), "timeframe": "1Min", "start": fmt(start), "end": fmt(end),
+        q = {"symbols": ",".join(symbols), "timeframe": tf, "start": fmt(start), "end": fmt(end),
              "feed": feed, "limit": 10000}
         if token:
             q["page_token"] = token
@@ -3747,6 +3747,81 @@ def track_loop(yf, state, stop_at, save):
             except Exception as e:
                 log(f"track {sym}: {e}")
         time.sleep(60)
+# ===== 🌙 الأسهم اللي ارتفعت في الأفتر والتداول الليلي (طلب المستخدم 30/12) =====
+NIGHT_LIST = True
+NL_FROM, NL_TO = (7, 0), (11, 30)   # بتوقيت الرياض: القائمة 7 الصبح، وبعدها الأسهم الجديدة بس
+NL_EVERY_MIN = 30
+NL_MIN_UP = 10.0
+NL_MIN_PRICE = 1.0                  # تحت 1$ ما يتداول في عوائد خارج السوق
+NL_N = 8                            # بالكثير في كل قسم
+def night_movers(syms, now):
+    """يرجع (أفتر، ليل): الأفتر مقابل إغلاق السوق، والليل مقابل آخر سعر في الأفتر"""
+    ny = now.astimezone(NY)
+    ev = ny.date() if ny.hour >= 20 else ny.date() - timedelta(days=1)      # مساء بداية الجلسة الليلية
+    at = lambda d, h: datetime(d.year, d.month, d.day, h, 0, tzinfo=NY)
+    c = _cache.get("nl")
+    if not c or c["ev"] != ev:                     # الإغلاق والأفتر ثابتين — نجيبهم مرة وحدة
+        daily = {}
+        for k in range(0, len(syms), 100):
+            daily.update(alpaca_bars(syms[k:k + 100], at(ev - timedelta(days=7), 0), at(ev, 20), "sip", "1Day"))
+            time.sleep(0.4)
+        day_of = lambda b: datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(NY).date()
+        if not daily:
+            raise RuntimeError("ما وصلت أسعار الإغلاق من Alpaca")
+        pd_ = max(day_of(b) for bs in daily.values() for b in bs)            # آخر يوم تداول فعلي (يتخطى العطل)
+        ref = {s_: float(bs[-1]["c"]) for s_, bs in daily.items() if bs and day_of(bs[-1]) == pd_}
+        ah = {x["sym"]: x for x in ext_movers_any(list(ref), at(pd_, 16), at(pd_, 20), "sip", ref, -100, 0)}
+        c = _cache["nl"] = {"ev": ev, "ref": ref, "ah": ah}
+    ref, ah = c["ref"], c["ah"]
+    base = {s_: (ah[s_]["last"] if s_ in ah else p_) for s_, p_ in ref.items()}
+    end = min(now - timedelta(minutes=16), at(ev + timedelta(days=1), 4))
+    night = {x["sym"]: x for x in ext_movers_any(list(ref), at(ev, 20), end, "boats", base, -100, 0)} if end > at(ev, 20) else {}
+    def ok(x, dol):
+        s_ = x["sym"]
+        return (NL_MIN_UP <= x["chg"] <= 300 and x["dol"] >= dol and NL_MIN_PRICE <= x["last"] <= MAX_START_PRICE
+                and not (len(s_) == 5 and s_[-1] in "WRU"))
+    a = sorted((dict(x, now=(night.get(x["sym"]) or x)["last"]) for x in ah.values() if ok(x, EX_AH_DOLLARS)), key=lambda x: -x["chg"])
+    n = sorted((dict(x, now=x["last"], close=ref[x["sym"]]) for x in night.values() if ok(x, EX_ON_DOLLARS)), key=lambda x: -x["chg"])
+    return a, n
+def send_night_list(a, n, first):
+    L = []
+    money = lambda v: f"{v / 1e6:.1f} مليون$" if v >= 1e6 else f"{v / 1e3:.0f} ألف$"
+    if first:
+        L.append("🌆 الأفتر (مقابل إغلاق السوق)")
+        for x in a[:NL_N]:
+            L.append(f"• {x['sym']} +{x['chg']:.0f}% | {fp(x['pc'])} ← {fp(x['last'])} | الحين {fp(x['now'])} | {money(x['dol'])}")
+        if not a:
+            L.append("ما فيه شي قوي")
+        L += ["", "🌃 الليل (مقابل نهاية الأفتر)"]
+    for x in n[:NL_N]:
+        L.append(f"• {x['sym']} +{x['chg']:.0f}% | {fp(x['pc'])} ← {fp(x['last'])} | أعلى {fp(x['hi'])} | {money(x['dol'])}")
+    if not n:
+        L.append("ما فيه شي قوي لين الحين")
+    L += ["", "👀 للمتابعة، مو دخول | الأسعار متأخرة 15 دقيقة"]
+    top = list(dict.fromkeys(x["sym"] for x in (n[:2] + a[:3] + n[2:3])))[:3]
+    acts = [(f"📈 {s_}", chart(s_)) for s_ in top]
+    title = "🌙 ارتفعت في الأفتر والليل" if first else "🌙 جديد في التداول الليلي: " + "، ".join(x["sym"] for x in n[:4])
+    send(title, "\n".join(L), click=acts[0][1] if acts else None, priority=4 if first else 3, tags=[], actions=acts or None)
+def night_list(state, uni, save):
+    now = datetime.now(timezone.utc); r = now.astimezone(RIYADH)
+    if not (NIGHT_LIST and r.weekday() < 5 and NL_FROM <= (r.hour, r.minute) < NL_TO):   # الليالي قبل أيام التداول
+        return
+    ex = state["hunter"].setdefault("ext", {})
+    st = ex.get("nl") or {}
+    first = st.get("day") != str(r.date())
+    if first:
+        st = {"day": str(r.date()), "t": 0, "seen": []}
+    if time.time() - st["t"] < NL_EVERY_MIN * 60:
+        return
+    a, n = night_movers(uni(), now)
+    fresh = n if first else [x for x in n if x["sym"] not in st["seen"]]
+    log(f"🌙 أفتر {len(a)} | ليل {len(n)} | جديد {len(fresh)}")
+    if first or fresh:
+        send_night_list(a, fresh, first)
+    st["seen"] = sorted(set(st["seen"]) | {x["sym"] for x in fresh})
+    st["t"] = time.time()
+    ex["nl"] = st
+    save()
 def ext_lists_loop(yf, state, stop_at, save):
     """🌆 أفتر أمس 11:30 ظهر الرياض، 🌃 الليل 12:20 ظهر، 📈 البريماركت 5:10 العصر — حتى والسوق مقفل"""
     if not ALPACA_KEY:
@@ -3767,6 +3842,11 @@ def ext_lists_loop(yf, state, stop_at, save):
                     daily_summary(yf, state, today, mf, mt, lb)
                     ex[key] = str(today)
                     save()
+            # 🌙 ارتفعت في الأفتر والليل (7 الصبح الرياض)
+            try:
+                night_list(state, uni, save)
+            except Exception as e:
+                log(f"night list error: {e}")
             # 🔔 قائمة تحت 1$ قبل الافتتاح (5:25 العصر الرياض)
             if now.weekday() < 5 and SUB1_LIST_AT <= (now.hour, now.minute) < (9, 30) and ex.get("sub1") != str(today):
                 send_sub1_list()
