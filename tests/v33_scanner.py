@@ -3156,6 +3156,72 @@ def check_launch(yf, state, sym, d1, now):
                               base_txt + (f"\n⚠️ ذيل طويل فوق ({fp(h)}) — انتبه، الأقوى لو الشمعة الجاية تقفل فوقه" if long_wick else "") + "\n📍 أمر محدد على نص الشمعة — لا تلحقه\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ بداية حركة")
     send(title, body_txt, click=chart(sym), priority=5, tags=[])
     return 1
+F2_MODE = True         # 👀 أول شمعة دقيقتين +3% من الدعم بعد الإغلاق — للمراقبة فقط (طلب المستخدم 1/1/2027)
+F2_MIN, F2_ACT, F2_CAP = 3.0, 4, 30
+F2_PMIN, F2_PMAX = 1.20, 10.0
+def first2m(x, j, sup, thr, act):
+    """أول شمعة دقيقتين مرتفعة من الدعم (x = شموع مقفلة: وقت، افتتاح، أعلى، أدنى، إغلاق)"""
+    if j < 4:
+        return None
+    t, o, h, l, c = x[j][:5]; pc = x[j-1][4]; st = min(o, pc)
+    if st <= 0 or c <= o or c <= pc or (c / st - 1) * 100 < thr:
+        return None
+    if sum(1 for z in x[max(0, j-10):j] if (t - z[0]).total_seconds() <= 1200) < act:
+        return None                                   # سهم شبه ميت
+    base = min(l, x[j-1][3], x[j-2][3])
+    if max(z[4] for z in x[j-4:j]) > base * 1.03 or x[j-1][4] > x[j-1][1] * 1.01:
+        return None                                   # مو الأولى: بدأ يطلع قبلها
+    near = [(w, n) for w, n in sup if w > 0 and 0.98 * w <= base <= 1.02 * w and c > w]
+    return ((c / st - 1) * 100, near[0][0], near[0][1], base) if near else None
+def check_first2m(yf, state, sym, d1, now):
+    nny = now.astimezone(NY); day = str(nny.date())
+    if session(now) != "بعد الإغلاق":
+        return 0
+    st = state["hunter"].setdefault("f2", {})
+    if st.get(sym) == day:
+        return 0                                      # مرة وحدة لكل سهم بالليلة
+    cnt = st.get("_cnt") if (st.get("_cnt") or {}).get("day") == day else {"day": day, "n": 0}
+    if cnt["n"] >= F2_CAP:
+        return 0
+    d1 = d1.dropna(subset=["Close"])
+    if len(d1) < 15 or now - d1.index[-1].to_pydatetime() > timedelta(minutes=10):
+        return 0
+    et = d1.index.tz_convert(NY); mm = et.hour * 60 + et.minute
+    reg = (mm >= 570) & (mm < 960)
+    td = d1[(et.date == nny.date()) & reg]; pv = d1[(et.date < nny.date()) & reg]
+    if not len(td) or not (F2_PMIN <= float(td["Close"].iloc[-1]) <= F2_PMAX):
+        return 0
+    sup = [(float(td["Close"].iloc[-1]), "إغلاق السوق"), (float(td["Low"].min()), "قاع اليوم")]
+    if len(pv):
+        pv = pv[pv.index.tz_convert(NY).date == pv.index.tz_convert(NY).date.max()]
+        sup += [(float(pv["Low"].min()), "قاع أمس"), (float(pv["Close"].iloc[-1]), "إغلاق أمس")]
+    g = {}
+    for t, r in d1[(et.date == nny.date()) & (mm >= 930)].iterrows():
+        k = t.to_pydatetime(); k = k.replace(minute=k.minute - k.minute % 2, second=0, microsecond=0)
+        o, h, l, c = (float(r[v]) for v in ("Open", "High", "Low", "Close"))
+        g[k] = (k, g[k][1], max(g[k][2], h), min(g[k][3], l), c) if k in g else (k, o, h, l, c)
+    x = [g[k] for k in sorted(g) if now >= k + timedelta(seconds=125)]    # الشموع المقفلة بس
+    for j in range(len(x) - 1, 3, -1):
+        t = x[j][0]; age = (now - t).total_seconds() / 60 - 2
+        if age > 8 or t.astimezone(NY).hour < 16:
+            break
+        s = first2m(x, j, sup, F2_MIN, F2_ACT)
+        if not s:
+            continue
+        up, w, name, base = s; c = x[j][4]; p = float(d1["Close"].iloc[-1])
+        with _lock:
+            if st.get(sym) == day:
+                return 0
+            st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
+        find_exchange(yf, sym)
+        send(f"👀 أول شمعة من الدعم | {sym} | +{up:.0f}% | {fp(c)}", "\n".join([
+            f"🕯️ شمعة دقيقتين مرتفعة قفلت {fp(c)} (+{up:.1f}%)",
+            f"🧱 من دعم {fp(w)} ({name})",
+            f"💵 السعر الحين {fp(p)}" + (f" — ⚠️ الشمعة قفلت قبل {age:.0f} دقايق" if age >= 3 else ""),
+            "⛔ للمراقبة فقط — مو تنبيه دخول (بالتجربة: 1 من 4 وصل +5%، والمتوسط خسارة)",
+            f"🕒 {datetime.now(RIYADH).strftime('%H:%M')}"]), click=chart(sym), priority=4, tags=[])
+        return 1
+    return 0
 BRK_MODE = False      # 🚀 (موقوف بطلب المستخدم — يتكرر مع 🔻) إعادة اختبار الاختراق (تجربة — طلب المستخدم): كسر قمة 5 أيام → أمر عند المقاومة المكسورة
 BRK_CAP = 20
 def check_break(yf, state, sym, d1, now):
@@ -3979,7 +4045,8 @@ def check_pine(yf, state, sym, d1, now):
         return (check_demand(yf, state, sym, d1, now) if DEM_MODE else 0) + \
                (check_supwick(yf, state, sym, d1, now) if SW_MODE else 0)
     if session(now) == "بعد الإغلاق":                # بعد 12 الليل: بداية الحركة ⚡ بس، وكل التنبيهات الثانية توقف
-        return check_launch(yf, state, sym, d1, now) if LAUNCH_MODE else 0
+        return (check_launch(yf, state, sym, d1, now) if LAUNCH_MODE else 0) + \
+           (check_first2m(yf, state, sym, d1, now) if F2_MODE else 0)
     if CAND_MODE or LIQ_MODE:
         return (check_ah(yf, state, sym, d1, now) if AH_LIVE else 0) + \
                (check_cand(yf, state, sym, d1, now) if CAND_MODE else 0) + \
