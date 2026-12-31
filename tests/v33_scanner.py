@@ -3156,23 +3156,27 @@ def check_launch(yf, state, sym, d1, now):
                               base_txt + (f"\n⚠️ ذيل طويل فوق ({fp(h)}) — انتبه، الأقوى لو الشمعة الجاية تقفل فوقه" if long_wick else "") + "\n📍 أمر محدد على نص الشمعة — لا تلحقه\n⏱️ غالباً يرجع بعد 3–15 دقيقة — بيع بسرعة عند 🎯1", kind="⚡ بداية حركة")
     send(title, body_txt, click=chart(sym), priority=5, tags=[])
     return 1
-F2_MODE = True         # 👀 أول شمعة دقيقتين +3% من الدعم بعد الإغلاق — للمراقبة فقط (طلب المستخدم 1/1/2027)
-F2_MIN, F2_ACT, F2_CAP = 3.0, 4, 30
+F2_MODE = True         # 👀 شمعة دقيقتين واضحة تطلع من أي تجميع بعد الإغلاق — للمراقبة فقط (طلب المستخدم 1/1/2027)
+F2_MIN, F2_BODY, F2_CAP = 3.0, 0.60, 30   # +3%، الجسم 60%+ من الشمعة، 30 بالليلة بالكثير
+F2_BOX, F2_WID = 5, 5.0                   # التجميع = 5 شموع دقيقتين أو أكثر في نطاق 5% أو أقل
 F2_PMIN, F2_PMAX = 1.20, 10.0
-def first2m(x, j, sup, thr, act):
-    """أول شمعة دقيقتين مرتفعة من الدعم (x = شموع مقفلة: وقت، افتتاح، أعلى، أدنى، إغلاق)"""
-    if j < 4:
+def first2m(x, j):
+    """شمعة دقيقتين واضحة تقفل فوق أي تجميع قبلها (x = شموع مقفلة: وقت، افتتاح، أعلى، أدنى، إغلاق)"""
+    if j < F2_BOX:
         return None
-    t, o, h, l, c = x[j][:5]; pc = x[j-1][4]; st = min(o, pc)
-    if st <= 0 or c <= o or c <= pc or (c / st - 1) * 100 < thr:
-        return None
-    if sum(1 for z in x[max(0, j-10):j] if (t - z[0]).total_seconds() <= 1200) < act:
-        return None                                   # سهم شبه ميت
-    base = min(l, x[j-1][3], x[j-2][3])
-    if max(z[4] for z in x[j-4:j]) > base * 1.03 or x[j-1][4] > x[j-1][1] * 1.01:
-        return None                                   # مو الأولى: بدأ يطلع قبلها
-    near = [(w, n) for w, n in sup if w > 0 and 0.98 * w <= base <= 1.02 * w and c > w]
-    return ((c / st - 1) * 100, near[0][0], near[0][1], base) if near else None
+    t, o, h, l, c = x[j][:5]; b = x[j-F2_BOX:j]; pc = b[-1][4]
+    if (t - b[0][0]).total_seconds() > F2_BOX * 360:
+        return None                                   # تداول متقطع — ما فيه تجميع
+    hi, lo = max(z[2] for z in b), min(z[3] for z in b)
+    if lo <= 0 or (hi / lo - 1) * 100 > F2_WID or c <= o or c <= hi:
+        return None                                   # لازم تجميع، وتقفل فوق سقفه
+    st = min(o, pc); up = (c / st - 1) * 100
+    if up < F2_MIN or (c - st) < F2_BODY * (max(h, c) - min(l, st)):
+        return None                                   # شمعة واضحة: قوية وجسمها ممتلي
+    n = F2_BOX                                        # كم طول التجميع فعلياً (للعرض)
+    while n < j and (max(hi, x[j-n-1][2]) / min(lo, x[j-n-1][3]) - 1) * 100 <= F2_WID:
+        n += 1; hi = max(hi, x[j-n][2]); lo = min(lo, x[j-n][3])
+    return up, hi, lo, (t - x[j-n][0]).total_seconds() / 60
 def check_first2m(yf, state, sym, d1, now):
     nny = now.astimezone(NY); day = str(nny.date())
     if session(now) != "بعد الإغلاق":
@@ -3188,35 +3192,31 @@ def check_first2m(yf, state, sym, d1, now):
         return 0
     et = d1.index.tz_convert(NY); mm = et.hour * 60 + et.minute
     reg = (mm >= 570) & (mm < 960)
-    td = d1[(et.date == nny.date()) & reg]; pv = d1[(et.date < nny.date()) & reg]
+    td = d1[(et.date == nny.date()) & reg]
     if not len(td) or not (F2_PMIN <= float(td["Close"].iloc[-1]) <= F2_PMAX):
         return 0
-    sup = [(float(td["Close"].iloc[-1]), "إغلاق السوق"), (float(td["Low"].min()), "قاع اليوم")]
-    if len(pv):
-        pv = pv[pv.index.tz_convert(NY).date == pv.index.tz_convert(NY).date.max()]
-        sup += [(float(pv["Low"].min()), "قاع أمس"), (float(pv["Close"].iloc[-1]), "إغلاق أمس")]
     g = {}
     for t, r in d1[(et.date == nny.date()) & (mm >= 930)].iterrows():
         k = t.to_pydatetime(); k = k.replace(minute=k.minute - k.minute % 2, second=0, microsecond=0)
         o, h, l, c = (float(r[v]) for v in ("Open", "High", "Low", "Close"))
         g[k] = (k, g[k][1], max(g[k][2], h), min(g[k][3], l), c) if k in g else (k, o, h, l, c)
     x = [g[k] for k in sorted(g) if now >= k + timedelta(seconds=125)]    # الشموع المقفلة بس
-    for j in range(len(x) - 1, 3, -1):
+    for j in range(len(x) - 1, F2_BOX - 1, -1):
         t = x[j][0]; age = (now - t).total_seconds() / 60 - 2
         if age > 8 or t.astimezone(NY).hour < 16:
             break
-        s = first2m(x, j, sup, F2_MIN, F2_ACT)
+        s = first2m(x, j)
         if not s:
             continue
-        up, w, name, base = s; c = x[j][4]; p = float(d1["Close"].iloc[-1])
+        up, bhi, blo, bmin = s; c = x[j][4]; p = float(d1["Close"].iloc[-1])
         with _lock:
             if st.get(sym) == day:
                 return 0
             st[sym] = day; cnt["n"] += 1; st["_cnt"] = cnt
         find_exchange(yf, sym)
-        send(f"👀 أول شمعة من الدعم | {sym} | +{up:.0f}% | {fp(c)}", "\n".join([
+        send(f"👀 طلعت من تجميع | {sym} | +{up:.0f}% | {fp(c)}", "\n".join([
             f"🕯️ شمعة دقيقتين مرتفعة قفلت {fp(c)} (+{up:.1f}%)",
-            f"🧱 من دعم {fp(w)} ({name})",
+            f"📦 طلعت من تجميع {bmin:.0f} دقيقة ({fp(blo)}–{fp(bhi)})",
             f"💵 السعر الحين {fp(p)}" + (f" — ⚠️ الشمعة قفلت قبل {age:.0f} دقايق" if age >= 3 else ""),
             "⛔ للمراقبة فقط — مو تنبيه دخول (بالتجربة: 1 من 4 وصل +5%، والمتوسط خسارة)",
             f"🕒 {datetime.now(RIYADH).strftime('%H:%M')}"]), click=chart(sym), priority=4, tags=[])
