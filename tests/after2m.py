@@ -37,6 +37,7 @@ def two(b):
         else: g[k] = (k, o, h, l, c, v)
     return [g[k] for k in sorted(g)]
 
+EX = []
 def main():
     import yfinance as yf
     from yfinance import EquityQuery as Q
@@ -88,6 +89,7 @@ def main():
                                     if z[3] <= stop: res = stop / en - 1; break
                                     if z[2] >= tg: res = 0.05; break
                                 if res is None: res = fut[-1][4] / en - 1
+                                if thr == 3 and md == 25000: EX.append((d, s, t, up, near[0], [n for w, n in sup if w == near[0]][0], en, stop, tg, res, x[max(0, j-12):j+19], j - max(0, j-12)))
                                 sig.append((d, s, thr, md, t, up, (max(z[2] for z in fut) / en - 1) * 100, res * 100))
         print(d, "scanned", len(ks), flush=True)
     print("\nthr% min$ | alerts/night(min-max) | hit+5% | hit+10% | win | avg | median | n")
@@ -99,3 +101,6 @@ def main():
             m = [z[7] for z in f]
             print(f"{thr:>4} {md:>6} | {len(r)/len(days):.1f} ({min(n)}-{max(n)}) | {100*sum(z[6]>=5 for z in f)/len(f):.0f}% | {100*sum(z[6]>=10 for z in f)/len(f):.0f}% | {100*sum(k>0 for k in m)/len(m):.0f}% | {S.mean(m):+.2f} | {S.median(m):+.2f} | n={len(f)}")
 main()
+for d, s, t, up, w, n, en, st, tg, res, b, k in EX:
+    if len(b) >= 25 and k >= 8:
+        print("EX", json.dumps(dict(d=str(d), s=s, t=t.astimezone(NY).strftime("%H:%M"), up=round(up, 2), sup=w, kind=n, en=en, st=round(st, 4), tg=round(tg, 4), res=round(res*100, 2), k=k, b=[[z[0].astimezone(NY).strftime("%H:%M"), *z[1:5]] for z in b])))
