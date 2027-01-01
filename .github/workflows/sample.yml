@@ -11,15 +11,21 @@ permissions:
 jobs:
   sample:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -q yfinance pandas numpy
+      - run: pip install -q yfinance pandas numpy requests
       - run: python tests/${{ github.event.inputs.script || 'sample_alerts.py' }}
         env:
           ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
           ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
           GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: journal
+          path: tests/journal.csv
+          if-no-files-found: ignore
