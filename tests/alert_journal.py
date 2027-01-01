@@ -257,14 +257,15 @@ def measure_day(day, alerts, syms):
                     peers.append((q, j))
                 if len(peers) == N_PEERS:
                     break
-            if len(peers) < MIN_PEERS:
-                why = "ما لقينا أسهم مشابهة كفاية"
+            if len(peers) < MIN_PEERS:                    # طار بقوة وما له شبيه: نقيسه لحاله بدون مقارنة
+                peers = []
+                skip["بدون مشابه (انقاس لحاله)"] = skip.get("بدون مشابه (انقاس لحاله)", 0) + 1
         if why:
             skip[why] = skip.get(why, 0) + 1
             continue
         p = d[1][i, 0]
         r = forward(d, i, t, t_end)
-        c = np.mean([forward(data[q], j, t, t_end) for q, j in peers], axis=0)
+        c = np.mean([forward(data[q], j, t, t_end) for q, j in peers], axis=0) if peers else None
         fill = plan = cplan = res = ""
         if x["plan"]:
             o_, s_, g_ = x["plan"]
@@ -275,11 +276,11 @@ def measure_day(day, alerts, syms):
                 dq = data[q]
                 z = dq[1][int(np.searchsorted(dq[0], t - 60, side="right")) - 1, 3] / ref
                 cp.append(simulate(dq, j, t_end, [v * z for v in o_], s_ * z, [v * z for v in g_])[1])
-            cplan = round(float(np.mean(np.clip(cp, -CAP, CAP))), 5)
+            cplan = round(float(np.mean(np.clip(cp, -CAP, CAP))), 5) if cp else ""
             plan = round(float(np.clip(plan, -CAP, CAP)), 5)
         rows.append(dict(zip(COLS, [x["ts"].isoformat(), str(day), x["kind"], s, x["sha"], round(p, 4),
                                     round(float(np.exp(me[1]) - 1), 4), round(float(np.exp(me[2]) - 1), 4), int(np.exp(me[3])),
-                                    " ".join(q for q, _ in peers), *[round(v, 5) for v in r], *[round(float(v), 5) for v in c],
+                                    " ".join(q for q, _ in peers), *[round(v, 5) for v in r], *([round(float(v), 5) for v in c] if c is not None else [""] * 3),
                                     fill, plan, cplan, res])))
     return rows, skip, len(data)
 
@@ -313,6 +314,18 @@ def verdict(g, key, ckey):
 
 def report(rows):
     pc = lambda v: f"{v * 100:+.2f}%"
+    print("\n💰 الخطة على كل التنبيهات (مع اللي ما لها مشابه):")
+    for k in sorted({r["kind"] for r in rows if r["plan"] != ""}) + ["الكل"]:
+        f = [r for r in rows if k in (r["kind"], "الكل") and r["plan"] != ""]
+        v = [float(r["plan"]) for r in f]
+        lo, hi = boot(v, [r["day"] for r in f])
+        fl = [r for r in f if int(r["fill"])]
+        w, l = sum(r["res"].startswith("هدف") for r in fl), sum(r["res"] == "وقف" for r in fl)
+        solo = [float(r["plan"]) for r in f if not r["peers"]]
+        print(f"  {k}: {len(f)} | متوسط {pc(np.mean(v))} [{pc(lo)} إلى {pc(hi)}] | تنفذ {len(fl)} | هدف {w} وقف {l} | 267$: {sum(v) * 267:+.0f}$"
+              + (f" | بدون مشابه {len(solo)}: {pc(np.mean(solo))}" if solo else ""))
+    rows = [r for r in rows if r["peers"]]
+    print("\n⚖️ المقارنة بالمشابه:")
     print(f"\n📒 {len(rows)} تنبيه | {len({r['day'] for r in rows})} أيام | {min(r['day'] for r in rows)} ← {max(r['day'] for r in rows)}")
     for k in sorted({r["kind"] for r in rows}, key=lambda k: -sum(r["kind"] == k for r in rows)) + ["الكل"]:
         g = [r for r in rows if k in (r["kind"], "الكل")]
